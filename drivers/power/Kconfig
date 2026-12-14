@@ -496,4 +496,7 @@ config POWER_FSL_MC34704
 
 endchoice
 
+source "drivers/power/fuel_gauge/Kconfig"
+source "drivers/power/charge/Kconfig"
+
 endif

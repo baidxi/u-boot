@@ -1,0 +1,15 @@
+menu "Fuel Gauge"
+
+config DM_FUEL_GAUGE
+	bool "Enable Driver Model for Fuel Gauge drivers"
+	depends on DM
+	help
+	  Enable driver model for fuel gauge and charger devices (UCLASS_FG).
+
+config POWER_FG_CW201X
+	bool "Enable CW201X fuel gauge driver"
+	depends on DM_FUEL_GAUGE && DM_I2C
+	help
+	  Enable support for CellWise CW2015/CW2017 fuel gauge IC.
+
+endmenu

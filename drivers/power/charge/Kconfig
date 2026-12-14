@@ -1,0 +1,9 @@
+menu "Battery Charger"
+
+config CHARGER_BQ25890
+	bool "Enable TI BQ25890 battery charger driver"
+	depends on DM_FUEL_GAUGE && DM_I2C
+	help
+	  Enable support for TI BQ25890 / SY6970 I2C battery charger.
+
+endmenu

@@ -7,6 +7,8 @@ obj-$(CONFIG_$(PHASE_)ACPI_PMC) += acpi_pmc/
 obj-$(CONFIG_$(PHASE_)POWER_DOMAIN) += domain/
 obj-y += pmic/
 obj-y += regulator/
+obj-y += fuel_gauge/
+obj-y += charge/
 
 obj-$(CONFIG_AXP221_POWER)	+= axp221.o
 ifdef CONFIG_XPL_BUILD
