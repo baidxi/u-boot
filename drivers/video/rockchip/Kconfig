@@ -77,4 +77,25 @@ config DISPLAY_ROCKCHIP_DW_MIPI
 	  Select the Designware MIPI DSI controller in use on some Rockchip
 	  SOCs.
 
+config VIDEO_ROCKCHIP_VOP2
+	bool "RK3588 VOP2 video output processor"
+	depends on ROCKCHIP_RK3588
+	select DISPLAY
+	select VIDEO_BRIDGE
+	help
+	  Enable the Video Output Processor (VOP2) of the Rockchip RK3588 SoC.
+	  The video port to drive and its output (MIPI DSI, ...) are taken from
+	  the device tree OF graph: an endpoint of the "ports" node must point
+	  at a video bridge or display device. The frame buffer size is set by
+	  VIDEO_ROCKCHIP_MAX_XRES and VIDEO_ROCKCHIP_MAX_YRES.
+
+config CMD_VOP
+	bool "vop - VOP2 information"
+	depends on VIDEO_ROCKCHIP_VOP2
+	select REGMAP
+	select SYSCON
+	help
+	  Show the version, the clocks and the outputs wired in the device tree
+	  of the Rockchip VOP2, or dump its registers.
+
 endif
