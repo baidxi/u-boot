@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * Fily F8 Pro (RK3588S) U-Boot specific device tree additions.
+ */
+
+#include "rk3588s-u-boot.dtsi"
+
+/ {
+	chosen {
+		u-boot,spl-boot-order = "same-as-spl", &sdhci, &sdmmc;
+	};
+};
+
+&sdhci {
+	cap-mmc-highspeed;
+	mmc-hs200-1_8v;
+};
+
+/*
+ * The frame buffer has to be reserved before relocation. Video port 2 runs
+ * from V0PLL so that the requested pixel clock can be set exactly.
+ */
+&vop {
+	bootph-some-ram;
+	assigned-clocks = <&cru DCLK_VOP2_SRC>;
+	assigned-clock-parents = <&cru PLL_V0PLL>;
+};
