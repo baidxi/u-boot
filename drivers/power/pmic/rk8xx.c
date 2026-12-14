@@ -246,6 +246,72 @@ static int rk8xx_bind(struct udevice *dev)
 }
 #endif
 
+/*
+ * PWRON key long-press action of the RK806 (PWRON_KEY, 0x76):
+ *   bit 6    PWRON_LP_ACT: 0 = turn off (it powers back on while USB power
+ *                          is present), 1 = turn off and then restart
+ *   bits 5:4 PWRON_LP_OFF_TIME: 00 = 6s, 01 = 8s, 10 = 10s, 11 = 12s
+ * Written only when the device tree asks for it ("long-press-off-time-sec"
+ * and "long-press-restart"); otherwise the PMIC keeps its reset value.
+ */
+static int rk8xx_pwron_off_time_idx(int sec)
+{
+	switch (sec) {
+	case 6:
+		return 0;
+	case 8:
+		return 1;
+	case 10:
+		return 2;
+	case 12:
+		return 3;
+	default:
+		return -EINVAL;
+	}
+}
+
+static int rk8xx_setup_pwron_key(struct udevice *dev)
+{
+	struct rk8xx_priv *priv = dev_get_priv(dev);
+	int off_time, restart, mask = 0, val = 0;
+
+	if (priv->variant != RK806_ID)
+		return 0;
+
+	off_time = dev_read_u32_default(dev, "long-press-off-time-sec", -1);
+	restart = dev_read_u32_default(dev, "long-press-restart", -1);
+	if (off_time < 0 && restart < 0)
+		return 0;
+
+	if (off_time >= 0) {
+		int idx = rk8xx_pwron_off_time_idx(off_time);
+
+		if (idx < 0) {
+			printf("PMIC:  invalid long-press-off-time-sec %d (use 6, 8, 10 or 12)\n",
+			       off_time);
+			return idx;
+		}
+		val |= idx << 4;
+		mask |= GENMASK(5, 4);
+	}
+	if (restart >= 0) {
+		val |= restart ? BIT(6) : 0;
+		mask |= BIT(6);
+	}
+
+	val = pmic_clrsetbits(dev, RK806_PWRON_KEY, mask, val);
+	if (val) {
+		printf("PMIC:  RK806 PWRON_KEY write failed: %d\n", val);
+		return val;
+	}
+
+	if (off_time >= 0)
+		printf("PMIC:  PWRON long-press: power off after %ds\n",
+		       off_time);
+
+	return 0;
+}
+
 static int rk8xx_probe(struct udevice *dev)
 {
 	struct rk8xx_priv *priv = dev_get_priv(dev);
@@ -340,10 +406,12 @@ static int rk8xx_probe(struct udevice *dev)
 		printf("\n");
 	}
 
-	if (IS_ENABLED(CONFIG_ROCKCHIP_RK8XX_DISABLE_BOOT_ON_POWERON))
+	ret = rk8xx_setup_pwron_key(dev);
+
+	if (!ret && IS_ENABLED(CONFIG_ROCKCHIP_RK8XX_DISABLE_BOOT_ON_POWERON))
 		rk8xx_off_for_plugin(dev);
 
-	return 0;
+	return ret;
 }
 
 static struct dm_pmic_ops rk8xx_ops = {
