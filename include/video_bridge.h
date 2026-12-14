@@ -9,6 +9,8 @@
 
 #include <asm/gpio.h>
 
+struct display_timing;
+
 /**
  * struct video_bridge_priv - uclass information for video bridges
  *
@@ -45,6 +47,18 @@ struct video_bridge_ops {
 	int (*check_attached)(struct udevice *dev);
 
 	/**
+	 * read_timing() - Read the display timing of the device behind the bridge
+	 *
+	 * This method is optional, it is needed for a bridge whose panel or
+	 * display holds the timing information (DSI, DPI, ...).
+	 *
+	 * @dev:	Device to read from
+	 * @timing:	Place to put display timings
+	 * @return 0 if OK, -ve on error
+	 */
+	int (*read_timing)(struct udevice *dev, struct display_timing *timing);
+
+	/**
 	 * set_backlight() - Set the backlight brightness
 	 *
 	 * @dev:	device to adjust
@@ -73,6 +87,17 @@ struct video_bridge_ops {
  * Return: 0 if OK, -ve on error
  */
 int video_bridge_attach(struct udevice *dev);
+
+/**
+ * video_bridge_read_timing() - Read the display timing of the device behind
+ *			       the bridge
+ *
+ * @dev:	Device to read from
+ * @timing:	Place to put display timings
+ * Return: 0 if OK, -ve on error
+ */
+int video_bridge_read_timing(struct udevice *dev,
+			     struct display_timing *timing);
 
 /**
  * video_bridge_set_backlight() - Set the backlight brightness
