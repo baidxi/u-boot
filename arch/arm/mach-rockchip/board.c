@@ -193,6 +193,30 @@ int board_late_init(void)
 {
 	setup_boot_mode();
 
+#if IS_ENABLED(CONFIG_PMIC_RK8XX)
+	/*
+	 * Probe the PMIC so board-level power config in the device tree (e.g.
+	 * the PWRON long-press action) is applied before anything can hang.
+	 */
+	{
+		struct udevice *pmic;
+
+		for (uclass_first_device(UCLASS_PMIC, &pmic); pmic;
+		     uclass_next_device(&pmic))
+			;
+	}
+#endif
+
+#if IS_ENABLED(CONFIG_DM_FUEL_GAUGE)
+	{
+		struct udevice *fg;
+
+		for (uclass_first_device(UCLASS_FG, &fg); fg;
+		     uclass_next_device(&fg))
+			;
+	}
+#endif
+
 #if IS_ENABLED(CONFIG_EFI_HAVE_CAPSULE_SUPPORT) && IS_ENABLED(CONFIG_EFI_PARTITION)
 	gpt_capsule_update_setup();
 #endif
