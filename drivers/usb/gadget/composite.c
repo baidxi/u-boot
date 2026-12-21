@@ -998,6 +998,16 @@ static int fill_ext_prop(struct usb_configuration *c, int interface, u8 *buf)
 }
 
 /*
+ * Rockchip's upgrade_tool distinguishes Maskrom from Loader by bcdUSB:
+ * the rockusb loader gadget advertises 0x0201 (0x0301 at SuperSpeed).
+ */
+static bool composite_is_rockusb(struct usb_composite_dev *cdev)
+{
+	return cdev->driver && cdev->driver->name &&
+	       !strcmp(cdev->driver->name, "usb_dnl_rockusb");
+}
+
+/*
  * The setup() callback implements all the ep0 functionality that's
  * not handled lower down, in hardware or the hardware driver(like
  * device and endpoint feature flags, and their status).  It's all
@@ -1048,10 +1058,16 @@ composite_setup(struct usb_gadget *gadget, const struct usb_ctrlrequest *ctrl)
 			cdev->desc.bMaxPacketSize0 =
 				cdev->gadget->ep0->maxpacket;
 			if (gadget->speed >= USB_SPEED_SUPER) {
-				cdev->desc.bcdUSB = cpu_to_le16(0x0310);
+				cdev->desc.bcdUSB = cpu_to_le16(
+					composite_is_rockusb(cdev) ? 0x0311 : 0x0310);
 				cdev->desc.bMaxPacketSize0 = 9;
 			} else {
-				cdev->desc.bcdUSB = cpu_to_le16(0x0200);
+				/*
+				 * Rockchip upgrade_tool distinguishes Maskrom from
+				 * Loader by bcdUSB: 0x0201 means rockusb loader.
+				 */
+				cdev->desc.bcdUSB = cpu_to_le16(
+					composite_is_rockusb(cdev) ? 0x0201 : 0x0200);
 			}
 			value = min(w_length, (u16) sizeof cdev->desc);
 			memcpy(req->buf, &cdev->desc, value);
@@ -1086,8 +1102,12 @@ composite_setup(struct usb_gadget *gadget, const struct usb_ctrlrequest *ctrl)
 			 * USB compliance test (USB 2.0 Command Verifier)
 			 * also issues this request, return for now for
 			 * USB 2.0 connection.
+			 * Rockusb loader advertises bcdUSB 0x0201, which makes
+			 * Windows request BOS as well; answer it like Rockchip's
+			 * composite driver does.
 			 */
-			if (gadget->speed >= USB_SPEED_SUPER) {
+			if (gadget->speed >= USB_SPEED_SUPER ||
+			    composite_is_rockusb(cdev)) {
 				value = bos_desc(cdev);
 				value = min(w_length, (u16)value);
 			}

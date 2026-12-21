@@ -7,6 +7,8 @@
 #include <command.h>
 #include <env.h>
 #include <log.h>
+#include <mmc.h>
+#include <vsprintf.h>
 #include <asm/io.h>
 #include <asm/arch-rockchip/boot_mode.h>
 #include <dm/device.h>
@@ -101,6 +103,28 @@ int setup_boot_mode(void)
 		debug("%s: enter fastboot!\n", __func__);
 		env_set("preboot", "setenv preboot; fastboot usb 0");
 		break;
+	case BOOT_LOADER: {
+		char preboot[64];
+
+		debug("%s: enter rockusb loader mode!\n", __func__);
+		if (IS_ENABLED(CONFIG_MMC)) {
+			/*
+			 * Flash the device we booted from, not a fixed mmc0:
+			 * the boot ROM may have loaded us from SD or eMMC.
+			 */
+			snprintf(preboot, sizeof(preboot),
+				 "setenv preboot; rockusb 0 mmc %d",
+				 mmc_get_env_dev());
+			env_set("preboot", preboot);
+		} else {
+#ifdef CONFIG_ANDROID_BOOTLOADER_CMD
+			env_set("preboot", "setenv preboot; " CONFIG_ANDROID_BOOTLOADER_CMD);
+#else
+			env_set("preboot", "setenv preboot; rockusb 0 mmc 0");
+#endif
+		}
+		break;
+	}
 	case BOOT_UMS:
 		debug("%s: enter UMS!\n", __func__);
 		env_set("preboot", "setenv preboot; ums mmc 0");

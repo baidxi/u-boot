@@ -17,11 +17,25 @@
 };
 
 /*
- * The frame buffer has to be reserved before relocation. Video port 2 runs
- * from V0PLL so that the requested pixel clock can be set exactly.
+ * U-Boot rockusb loader mode uses OTG0 in peripheral mode.  The USBDP PHY
+ * node is disabled in the SoC dtsi, so enable it (and the USB2 OTG PHY) for
+ * the U-Boot control DT as well; otherwise DWC3 gadget probe fails with
+ * -ENODEV and rockusb cannot find a UDC.
  */
-&vop {
-	bootph-some-ram;
-	assigned-clocks = <&cru DCLK_VOP2_SRC>;
-	assigned-clock-parents = <&cru PLL_V0PLL>;
+&u2phy0 {
+	status = "okay";
+};
+
+&u2phy0_otg {
+	status = "okay";
+};
+
+&usbdp_phy0 {
+	status = "okay";
+};
+
+&usb_host0_xhci {
+	dr_mode = "peripheral";
+	maximum-speed = "high-speed";
+	status = "okay";
 };

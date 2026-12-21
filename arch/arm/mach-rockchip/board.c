@@ -245,10 +245,21 @@ void enable_caches(void)
 
 int g_dnl_bind_fixup(struct usb_device_descriptor *dev, const char *name)
 {
-	if (!strcmp(name, "usb_dnl_ums"))
+	if (!strcmp(name, "usb_dnl_ums")) {
 		put_unaligned(ROCKCHIP_G_DNL_UMS_PRODUCT_NUM, &dev->idProduct);
-	else
+	} else if (!strcmp(name, "usb_dnl_rockusb")) {
+		/*
+		 * Rockchip loader mode: enumerate with Rockchip VID/PID and
+		 * bcdUSB 0x0201 so upgrade_tool recognises the loader device.
+		 * The PID defaults to the SoC value in Kconfig (0x350b for
+		 * RK3588), matching Rockchip's CONFIG_ROCKUSB_G_DNL_PID.
+		 */
+		put_unaligned(0x2207, &dev->idVendor);
 		put_unaligned(CONFIG_USB_GADGET_PRODUCT_NUM, &dev->idProduct);
+		dev->bcdUSB = cpu_to_le16(0x0201);
+	} else {
+		put_unaligned(CONFIG_USB_GADGET_PRODUCT_NUM, &dev->idProduct);
+	}
 
 	return 0;
 }
@@ -342,6 +353,28 @@ int fastboot_set_reboot_flag(enum fastboot_reboot_reason reason)
 	writel(BOOT_FASTBOOT, CONFIG_ROCKCHIP_BOOT_MODE_REG);
 
 	return 0;
+}
+#endif
+
+#if IS_ENABLED(CONFIG_ROCKCHIP_RK3588)
+int rk_get_bootrom_chip_version(unsigned int *chip_info, int size)
+{
+	if (!chip_info || size < 1)
+		return -EINVAL;
+
+	/* RK3588 chip tag, same value as Rockchip's rockusb chip info */
+	chip_info[0] = 0x33353838;
+
+	return 0;
+}
+#endif
+
+#if CONFIG_ROCKCHIP_BOOT_MODE_REG
+void rkusb_set_reboot_flag(int flag)
+{
+	u32 boot_mode = (flag == 0x03) ? BOOT_BROM_DOWNLOAD : BOOT_NORMAL;
+
+	writel(boot_mode, (void *)CONFIG_ROCKCHIP_BOOT_MODE_REG);
 }
 #endif
 

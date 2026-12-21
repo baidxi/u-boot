@@ -1885,6 +1885,23 @@ static void dwc3_endpoint_transfer_complete(struct dwc3 *dwc,
 		dep->flags &= ~DWC3_EP_BUSY;
 
 	/*
+	 * U-Boot's dwc3_prepare_trbs() prepares a single TRB per transfer and
+	 * marks every TRB as last, so a request queued by the completion
+	 * callback would otherwise wait for the next XferNotReady event.
+	 * Start it right away so the next bulk transfer can be received while
+	 * the gadget driver writes the completed buffer to storage.
+	 */
+	if (clean_busy && !status && usb_endpoint_xfer_bulk(dep->endpoint.desc) &&
+	    !list_empty(&dep->request_list)) {
+		int ret;
+
+		ret = __dwc3_gadget_kick_transfer(dep, 0, true);
+		if (ret && ret != -EBUSY)
+			dev_dbg(dwc->dev, "%s: failed to kick next transfer\n",
+				dep->name);
+	}
+
+	/*
 	 * WORKAROUND: This is the 2nd half of U1/U2 -> U0 workaround.
 	 * See dwc3_gadget_linksts_change_interrupt() for 1st half.
 	 */

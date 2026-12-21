@@ -548,6 +548,17 @@ config BOOTMETH_ANDROID
 	  Note that only MMC bootdevs are supported at present. This is caused
 	  by AVB being limited to MMC devices only.
 
+config ANDROID_BOOTLOADER_CMD
+	string "Command that enters the bootloader mode requested through the BCB"
+	depends on BOOTMETH_ANDROID
+	default "fastboot usb 0"
+	help
+	  Run when the Android bootloader control block carries
+	  "bootonce-bootloader", which is how Android asks for "reboot
+	  bootloader" on devices without A/B slots. The default enters fastboot;
+	  platforms whose bootloader mode is something else (Rockchip: loader
+	  mode over rockusb) name the command for it here.
+
 config BOOTMETH_CROS
 	bool "Bootdev support for Chromium OS"
 	depends on X86 || ARM || SANDBOX

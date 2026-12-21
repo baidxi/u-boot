@@ -19,15 +19,21 @@
 #define RX_ENDPOINT_MAXIMUM_PACKET_SIZE_1_1  0x0040
 #define TX_ENDPOINT_MAXIMUM_PACKET_SIZE      0x0040
 
-#define EP_BUFFER_SIZE			4096
+#define EP_BUFFER_SIZE			65536
 /*
  * EP_BUFFER_SIZE must always be an integral multiple of maxpacket size
  * (64 or 512 or 1024), else we break on certain controllers like DWC3
  * that expect bulk OUT requests to be divisible by maxpacket size.
+ *
+ * 64KB per USB request amortizes the per-blk_dwrite() eMMC command and
+ * busy-poll latency (a few milliseconds per call) over a large transfer.
  */
 
-#define RKUSB_BUF_SIZE		EP_BUFFER_SIZE * 2
-#define RKBLOCK_BUF_SIZE		4096
+/* Command Block Wrapper (31 bytes) request buffer */
+#define ROCKUSB_CMD_BUF_SIZE		512
+
+/* OUT data requests kept in flight to overlap USB RX and storage write */
+#define ROCKUSB_OUT_REQUESTS		2
 
 #define RKUSB_STATUS_IDLE			0
 #define RKUSB_STATUS_CMD			1
@@ -64,8 +70,10 @@ K_FW_SET_RESET_FLAG = 0x1E,
 K_FW_SPI_READ_10 = 0x21,
 K_FW_SPI_WRITE_10 = 0x22,
 K_FW_LBA_ERASE_10 = 0x25,
+K_FW_GET_STORAGE_MEDIA = 0x2B,
 
 K_FW_SESSION = 0X30,
+K_FW_READ_CAPACITY = 0xAA,
 K_FW_RESET = 0xff,
 };
 
@@ -112,24 +120,45 @@ struct bulk_cs_wrap {
 #define CSW_GOOD                0x00
 #define CSW_FAIL                0x01
 
+struct rockusb_out_ctx {
+	struct usb_request *req;
+	unsigned int lba;
+	unsigned int len;
+	unsigned int actual;
+	bool full;
+	bool queued;
+};
+
 struct f_rockusb {
 	struct usb_function usb_function;
 	struct usb_ep *in_ep, *out_ep;
-	struct usb_request *in_req, *out_req;
+	struct usb_request *in_req;	/* IN: CSW/status and upload chunks */
+	struct usb_request *out_req;	/* OUT: CBW command requests */
+	struct rockusb_out_ctx out_ctx[ROCKUSB_OUT_REQUESTS];
 	char *dev_type;
 	unsigned int dev_index;
 	unsigned int tag;
 	unsigned int lba;
 	unsigned int dl_size;
 	unsigned int dl_bytes;
+	unsigned int dl_queued;
+	unsigned int dl_next_lba;
+	unsigned int dl_write_idx;
 	unsigned int ul_size;
 	unsigned int ul_bytes;
+	bool dl_active;
+	bool dl_failed;
 	struct blk_desc *desc;
 	int reboot_flag;
-	void *buf;
-	void *buf_head;
 };
 
 /* init rockusb device, tell rockusb which device you want to read/write*/
 void rockusb_dev_init(char *dev_type, int dev_index);
+
+/* process completed storage writes (called from the rockusb poll loop) */
+void rockusb_poll(void);
+
+/* board/SoC specific rockusb hooks */
+int rk_get_bootrom_chip_version(unsigned int *chip_info, int size);
+void rkusb_set_reboot_flag(int flag);
 #endif /* _F_ROCKUSB_H_ */

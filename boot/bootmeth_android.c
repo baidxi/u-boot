@@ -549,7 +549,7 @@ static int boot_android_bootloader(struct bootflow *bflow)
 {
 	int ret;
 
-	ret = run_command("fastboot usb 0", 0);
+	ret = run_command(CONFIG_ANDROID_BOOTLOADER_CMD, 0);
 	do_reset(NULL, 0, 0, NULL);
 
 	return log_msg_ret("boot", ret);

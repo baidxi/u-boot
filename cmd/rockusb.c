@@ -3,11 +3,57 @@
  * Copyright (C) 2017 Eddie Cai <eddie.cai.linux@gmail.com>
  */
 
+#include <bcb.h>
+#include <blk.h>
 #include <command.h>
 #include <console.h>
 #include <g_dnl.h>
+#include <part.h>
 #include <usb.h>
+#include <linux/string.h>
 #include <asm/arch-rockchip/f_rockusb.h>
+
+/*
+ * `reboot bootloader` sets both the boot mode register (handled by
+ * setup_boot_mode()) and the one-shot BCB command "bootonce-bootloader".
+ * Once we enter rockusb from either path, consume that BCB command so the
+ * next normal boot does not re-enter loader mode.
+ */
+static void rockusb_consume_bootonce_bcb(const char *devtype, int devnum)
+{
+	struct blk_desc *desc;
+	struct disk_partition part;
+	char command[32];
+
+	if (!IS_ENABLED(CONFIG_CMD_BCB))
+		return;
+
+	desc = blk_get_dev(devtype, devnum);
+	if (!desc)
+		return;
+
+	if (desc->part_type == PART_TYPE_UNKNOWN)
+		part_init(desc);
+
+	if (part_get_info_by_name(desc, "misc", &part) < 0)
+		return;
+
+	if (bcb_load(desc, &part))
+		return;
+
+	if (bcb_get(BCB_FIELD_COMMAND, command, sizeof(command)))
+		goto out;
+
+	if (strcmp(command, "bootonce-bootloader"))
+		goto out;
+
+	memset(command, 0, sizeof(command));
+	if (!bcb_set(BCB_FIELD_COMMAND, command))
+		bcb_store();
+
+out:
+	bcb_reset();
+}
 
 static int do_rockusb(struct cmd_tbl *cmdtp, int flag, int argc,
 		      char *const argv[])
@@ -33,6 +79,7 @@ static int do_rockusb(struct cmd_tbl *cmdtp, int flag, int argc,
 	}
 	dev_index = simple_strtoul(devnum, NULL, 0);
 	rockusb_dev_init(devtype, dev_index);
+	rockusb_consume_bootonce_bcb(devtype, dev_index);
 
 	ret = udc_device_get_by_index(controller_index, &udc);
 	if (ret) {
@@ -57,6 +104,7 @@ static int do_rockusb(struct cmd_tbl *cmdtp, int flag, int argc,
 		if (ctrlc())
 			break;
 		dm_usb_gadget_handle_interrupts(udc);
+		rockusb_poll();
 	}
 	ret = CMD_RET_SUCCESS;
 
