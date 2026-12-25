@@ -118,9 +118,9 @@ By default QEMU creates VirtIO legacy devices by default. To create non-legacy
 
   $ qemu-system-i386 -nographic -bios u-boot.rom \
     -netdev tap,ifname=tap0,id=net0 \
-    -device virtio-net-pci,netdev=net0,disable-legacy=true,disable-modern=false \
+    -device virtio-net-pci,netdev=net0,disable-legacy=on,disable-modern=off \
     -drive if=none,file=test.img,format=raw,id=hd0 \
-    -device virtio-blk-pci,drive=hd0,disable-legacy=true,disable-modern=false
+    -device virtio-blk-pci,drive=hd0,disable-legacy=on,disable-modern=off
 
 A 'virtio' command is provided in U-Boot shell.
 
@@ -284,5 +284,5 @@ for the remove method to be called before jumping to OS.
 
 6. do funny stuff with the driver
 
-.. _VirtIO: http://docs.oasis-open.org/virtio/virtio/v1.0/virtio-v1.0.pdf
+.. _VirtIO: https://docs.oasis-open.org/virtio/virtio/v1.0/virtio-v1.0.pdf
 .. _QEMU: https://www.qemu.org

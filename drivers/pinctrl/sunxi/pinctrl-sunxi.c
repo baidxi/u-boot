@@ -169,51 +169,6 @@ static int sunxi_pinctrl_get_pin_muxing(struct udevice *dev, uint pin_selector,
 	return 0;
 }
 
-static int sunxi_pinctrl_set_state(struct udevice *dev, struct udevice *config)
-{
-	int count, ret, i;
-	const char *name, *func_name;
-	const struct sunxi_pinctrl_function *func;
-	struct udevice *pinctrl_dev = dev_get_parent(config);
-	struct sunxi_pinctrl_plat *plat = dev_get_plat(pinctrl_dev);
-	struct sunxi_pinctrl_desc *desc = (void *)dev_get_driver_data(dev);
-	int bank, pin;
-
-	count = dev_read_string_count(config, "pins");
-	if (count < 0)
-		return -ENOENT;
-
-	ret = dev_read_string_index(config, "function", 0, &func_name);
-	if (ret) {
-		printf("function not found\n");
-		return -EINVAL;
-	}
-
-	for (i = 0, func = desc->functions; i < desc->num_functions; i++, func++ ) {
-		if (strcmp(func_name, func->name) == 0)
-			goto found;
-	}
-
-	printf("%s: %s function not found\n", dev->name, func_name);
-
-	return -EINVAL;
-
-found:
-
-	for (i = 0; i < count; i++) {
-		ret = dev_read_string_index(config, "pins", i, &name);
-		if (ret < 0)
-			return -EINVAL;
-
-		bank = name[1] - 'A';
-		pin = strtoul(name+2, NULL, 0);
-
-		sunxi_gpio_set_cfgbank(plat->base + bank * SUNXI_PINCTRL_BANK_SIZE, pin, func->mux);
-	}
-
-	return 0;
-}
-
 static const struct pinctrl_ops sunxi_pinctrl_ops = {
 	.get_pins_count		= sunxi_pinctrl_get_pins_count,
 	.get_pin_name		= sunxi_pinctrl_get_pin_name,
@@ -223,7 +178,7 @@ static const struct pinctrl_ops sunxi_pinctrl_ops = {
 	.pinconf_num_params	= ARRAY_SIZE(sunxi_pinctrl_pinconf_params),
 	.pinconf_params		= sunxi_pinctrl_pinconf_params,
 	.pinconf_set		= sunxi_pinctrl_pinconf_set,
-	.set_state			= sunxi_pinctrl_set_state,
+	.set_state		= pinctrl_generic_set_state,
 	.get_pin_muxing		= sunxi_pinctrl_get_pin_muxing,
 };
 
@@ -648,6 +603,7 @@ static const struct sunxi_pinctrl_function sun20i_d1_pinctrl_functions[] = {
 	{ "gpio_in",	0 },
 	{ "gpio_out",	1 },
 	{ "i2c0",	4 },	/* PB10-PB11 */
+	{ "i2c3",	3 },	/* PG10-PG11 */
 	{ "mmc0",	2 },	/* PF0-PF5 */
 	{ "mmc1",	2 },	/* PG0-PG5 */
 	{ "mmc2",	3 },	/* PC2-PC7 */
@@ -804,6 +760,30 @@ static const struct sunxi_pinctrl_desc __maybe_unused sun50i_h616_pinctrl_desc =
 	.num_banks	= 9,
 };
 
+static const struct sunxi_pinctrl_function sun55i_a523_pinctrl_functions[] = {
+	{ "gmac0",	5 },	/* PH0-PH7, PH9-PH10, PH14-PH18 */
+	{ "gmac1",	5 },	/* PJ0-PJ9, PJ11-PJ15 */
+	{ "gpio_in",	0 },
+	{ "gpio_out",	1 },
+	{ "mmc0",	2 },	/* PF0-PF5 */
+	{ "mmc1",	2 },	/* PG0-PG5 */
+	{ "mmc2",	3 },	/* PC0-PC16 */
+	{ "spi0",	4 },	/* PC0-PC7, PC15-PC16 */
+#if IS_ENABLED(CONFIG_UART0_PORT_F)
+	{ "uart0",	3 },	/* PF2-PF4 */
+#else
+	{ "uart0",	2 },	/* PH0-PH1 */
+#endif
+	{ "uart1",	2 },	/* PG6-PG7 */
+};
+
+static const struct sunxi_pinctrl_desc __maybe_unused sun55i_a523_pinctrl_desc = {
+	.functions	= sun55i_a523_pinctrl_functions,
+	.num_functions	= ARRAY_SIZE(sun55i_a523_pinctrl_functions),
+	.first_bank	= SUNXI_GPIO_A,
+	.num_banks	= 11,
+};
+
 static const struct sunxi_pinctrl_function sun50i_h616_r_pinctrl_functions[] = {
 	{ "gpio_in",	0 },
 	{ "gpio_out",	1 },
@@ -819,46 +799,54 @@ static const struct sunxi_pinctrl_desc __maybe_unused sun50i_h616_r_pinctrl_desc
 	.num_banks	= 1,
 };
 
-static const struct sunxi_pinctrl_function sun50i_a133_pinctrl_functions[] = {
-	{"gpio_in", 0},
-	{"gpio_out", 1},
-	{"int", 6},
-	{"emac0", 5},
-	{"ir_rx", 2},
-	{"i2c0", 4},
-	{"i2c1", 2},
-	{"i2c2", 2},
-	{"i2c3", 2},
-	{"mmc0", 2},
-	{"mmc1", 2},
-	{"mmc2", 3},
-	{"spi0", 4},
-	{"spi1", 4},
-	{"uart0", 2},
-	{"uart1", 2},
+static const struct sunxi_pinctrl_function sun50i_a100_pinctrl_functions[] = {
+	{ "emac0",	5 },	/* PH0-PH16 */
+	{ "gpio_in",	0 },
+	{ "gpio_out",	1 },
+	{ "mmc0",	2 },	/* PF0-PF5 */
+	{ "mmc1",	2 },	/* PG0-PG5 */
+	{ "mmc2",	3 },	/* PC0-PC16 */
+	{ "spi0",	4 },	/* PC2-PC4, PC7, PC12, PC15-PC16 */
+#if IS_ENABLED(CONFIG_UART0_PORT_F)
+	{ "uart0",	3 },	/* PF2-PF4 */
+#else
+	{ "uart0",	2 },	/* PB9-PB10 */
+#endif
 };
 
-
-static const struct sunxi_pinctrl_function sun50i_a133_r_pinctrl_functions[] = {
-	{"s_i2c0", 2},
-	{"s_uart", 2},
-	{"s_jtag", 2},
-	{"s_i2c1", 2},
-	{"s_pwm", 2},
+static const struct sunxi_pinctrl_desc __maybe_unused sun50i_a100_pinctrl_desc = {
+	.functions	= sun50i_a100_pinctrl_functions,
+	.num_functions	= ARRAY_SIZE(sun50i_a100_pinctrl_functions),
+	.first_bank	= SUNXI_GPIO_A,
+	.num_banks	= 8,
 };
 
-static const struct sunxi_pinctrl_desc __maybe_unused sun50i_a133_pinctrl_desc = {
-	.functions = sun50i_a133_pinctrl_functions,
-	.num_functions = ARRAY_SIZE(sun50i_a133_pinctrl_functions),
-	.first_bank = SUNXI_GPIO_B,
-	.num_banks = 7,
+static const struct sunxi_pinctrl_function sun50i_a100_r_pinctrl_functions[] = {
+	{ "gpio_in",	0 },
+	{ "gpio_out",	1 },
+	{ "s_i2c0",	2 },
 };
 
-static const struct sunxi_pinctrl_desc __maybe_unused sun50i_a133_r_pinctrl_desc = {
-	.functions = sun50i_a133_r_pinctrl_functions,
-	.num_functions = ARRAY_SIZE(sun50i_a133_r_pinctrl_functions),
-	.first_bank = SUNXI_GPIO_L,
-	.num_banks = 1,
+static const struct sunxi_pinctrl_desc __maybe_unused sun50i_a100_r_pinctrl_desc = {
+	.functions	= sun50i_a100_r_pinctrl_functions,
+	.num_functions	= ARRAY_SIZE(sun50i_a100_r_pinctrl_functions),
+	.first_bank	= SUNXI_GPIO_L,
+	.num_banks	= 1,
+};
+
+static const struct sunxi_pinctrl_function sun55i_a523_r_pinctrl_functions[] = {
+	{ "gpio_in",	0 },
+	{ "gpio_out",	1 },
+	{ "r_i2c0",	2 },	/* PL0-PL1 */
+	{ "r_spi",	6 },	/* PL10-PL13 */
+	{ "r_uart",	2 },	/* PL2-PL3 */
+};
+
+static const struct sunxi_pinctrl_desc __maybe_unused sun55i_a523_r_pinctrl_desc = {
+	.functions	= sun55i_a523_r_pinctrl_functions,
+	.num_functions	= ARRAY_SIZE(sun55i_a523_r_pinctrl_functions),
+	.first_bank	= SUNXI_GPIO_L,
+	.num_banks	= 2,
 };
 
 static const struct udevice_id sunxi_pinctrl_ids[] = {
@@ -1024,16 +1012,28 @@ static const struct udevice_id sunxi_pinctrl_ids[] = {
 		.data = (ulong)&sun50i_h616_r_pinctrl_desc,
 	},
 #endif
-#ifdef CONFIG_PINCTRL_SUN50I_A133
+#ifdef CONFIG_PINCTRL_SUN50I_A100
 	{
-		.compatible = "allwinner,sun50i-a133-pinctrl",
-		.data = (ulong)&sun50i_a133_pinctrl_desc,
+		.compatible = "allwinner,sun50i-a100-pinctrl",
+		.data = (ulong)&sun50i_a100_pinctrl_desc,
 	},
 #endif
-#ifdef CONFIG_PINCTRL_SUN50I_A133_R
+#ifdef CONFIG_PINCTRL_SUN50I_A100_R
 	{
-		.compatible = "allwinner,sun50i-a133-r-pinctrl",
-		.data = (ulong)&sun50i_a133_r_pinctrl_desc,
+		.compatible = "allwinner,sun50i-a100-r-pinctrl",
+		.data = (ulong)&sun50i_a100_r_pinctrl_desc,
+	},
+#endif
+#ifdef CONFIG_PINCTRL_SUN55I_A523
+	{
+		.compatible = "allwinner,sun55i-a523-pinctrl",
+		.data = (ulong)&sun55i_a523_pinctrl_desc,
+	},
+#endif
+#ifdef CONFIG_PINCTRL_SUN55I_A523_R
+	{
+		.compatible = "allwinner,sun55i-a523-r-pinctrl",
+		.data = (ulong)&sun55i_a523_r_pinctrl_desc,
 	},
 #endif
 	{}

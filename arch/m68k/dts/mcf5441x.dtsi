@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0+
 /*
- * Copyright (C) 2018 Angelo Dureghello <angelo@sysam.it>
+ * Copyright (C) 2018 Angelo Dureghello <angelo@kernel-space.org>
  */
 
 / {
@@ -161,6 +161,14 @@
 			cell-index = <5>;
 			reg = <0xfc01c000 0x100>;
 			clock-frequency = <100000>;
+			status = "disabled";
+		};
+
+		esdhc: mmc@0xfc0cc000 {
+			compatible = "fsl,esdhc";
+			reg = <0xfc0cc000 0x8000>;
+			non-removable;
+			bus-width = <4>;
 			status = "disabled";
 		};
 	};
