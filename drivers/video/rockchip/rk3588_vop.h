@@ -68,6 +68,17 @@
 /* DSP_IF_POL */
 #define RK3588_VOP_IF_POL_CFG_DONE_IMD		BIT(28)
 
+/*
+ * VOP_GRF_VOP_CON2: which transmitter uses the pins of the HDMI TX/eDP
+ * combo PHY, the HDMI TX or the eDP TX. The video port enables and routes
+ * the shared interface in DSP_IF_EN either way.
+ */
+#define RK3588_VOP_GRF_CON2			0x008
+#define RK3588_VOP_GRF_EDP0_MODE		BIT(0)
+#define RK3588_VOP_GRF_HDMI0_MODE		BIT(1)
+#define RK3588_VOP_GRF_EDP1_MODE		BIT(3)
+#define RK3588_VOP_GRF_HDMI1_MODE		BIT(4)
+
 /* Video port registers, relative to the video port base */
 #define RK3588_VP_BASE(vp)		(0x0c00 + (vp) * 0x100)
 #define RK3588_VP_SIZE			0x100
@@ -97,6 +108,7 @@
 #define RK3588_VP_DSP_CTRL_PRE_DITHER_DOWN_EN		BIT(16)
 #define RK3588_VP_DSP_CTRL_CORE_DCLK_DIV		BIT(4)
 #define RK3588_VP_DSP_CTRL_OUT_MODE			GENMASK(3, 0)
+/* The MIPI DSI controllers take P888, the eDP TX takes AAAA (10 bit components) */
 #define RK3588_VP_OUT_MODE_P888				0
 #define RK3588_VP_OUT_MODE_AAAA				15
 
@@ -134,8 +146,8 @@
 #define RK3588_VOP_PORT_NO_LAYERS	8
 
 /* Fields shared by the Cluster mixer colour and alpha control registers */
-#define RK3588_VOP_MIX_COLOR_MODE		BIT(0)
-#define RK3588_VOP_MIX_ALPHA_MODE		BIT(1)
+#define RK3588_VOP_MIX_COLOR_MODE		BIT(0)		/* 1: pre-multiplied with the pixel alpha */
+#define RK3588_VOP_MIX_ALPHA_MODE		BIT(1)		/* 1: inverted alpha */
 #define RK3588_VOP_MIX_BLEND_MODE		GENMASK(3, 2)
 #define RK3588_VOP_MIX_ALPHA_CAL_MODE		BIT(4)
 #define RK3588_VOP_MIX_FACTOR_MODE		GENMASK(7, 5)

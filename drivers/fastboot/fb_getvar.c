@@ -265,6 +265,76 @@ static void getvar_is_userspace(char *var_parameter, char *response)
 }
 
 static int current_all_dispatch;
+static int current_all_part = 1;
+static int current_all_field;
+
+/*
+ * Emit one partition variable (partition-size / partition-type) for the next
+ * partition of the currently selected fastboot block device.  Called once per
+ * INFO response while handling "getvar all".
+ *
+ * Return: true if a line was emitted in @response, false when no more
+ * partitions exist
+ */
+static bool getvar_all_partition(char *response)
+{
+	struct blk_desc *dev_desc;
+	struct disk_partition info;
+	const char *ifname;
+	int devnum;
+	int p;
+
+#if IS_ENABLED(CONFIG_FASTBOOT_FLASH_MMC)
+	ifname = fastboot_blk_get_ifname();
+	devnum = fastboot_blk_get_devnum();
+#elif IS_ENABLED(CONFIG_FASTBOOT_FLASH_BLOCK)
+	ifname = CONFIG_FASTBOOT_FLASH_BLOCK_INTERFACE_NAME;
+	devnum = CONFIG_FASTBOOT_FLASH_BLOCK_DEVICE_ID;
+#else
+	return false;
+#endif
+
+	dev_desc = blk_get_dev(ifname, devnum);
+	if (!dev_desc)
+		return false;
+
+	if (current_all_part == 1 && !current_all_field)
+		part_init(dev_desc);
+
+	while (current_all_part <= MAX_SEARCH_PARTITIONS) {
+		p = current_all_part;
+		if (part_get_info(dev_desc, p, &info)) {
+			current_all_part++;
+			current_all_field = 0;
+			continue;
+		}
+
+		if (!current_all_field) {
+			current_all_field = 1;
+			fastboot_response("INFO", response,
+					  "partition-size:%s: 0x%016llx",
+					  (const char *)info.name,
+					  (u64)info.size * info.blksz);
+			return true;
+		}
+
+		current_all_field = 0;
+		current_all_part++;
+		{
+			const char *type = "raw";
+
+			if (!fs_set_blk_dev_with_part(dev_desc, p))
+				type = fs_get_type_name();
+			fastboot_response("INFO", response,
+					  "partition-type:%s: %s",
+					  (const char *)info.name, type);
+		}
+		return true;
+	}
+
+	return false;
+}
+
 void fastboot_getvar_all(char *response)
 {
 	/*
@@ -294,8 +364,14 @@ void fastboot_getvar_all(char *response)
 		return;
 	}
 
+	/* Then list the partitions of the selected fastboot device */
+	if (getvar_all_partition(response))
+		return;
+
 	fastboot_response("OKAY", response, NULL);
 	current_all_dispatch = 0;
+	current_all_part = 1;
+	current_all_field = 0;
 }
 
 /**
@@ -317,6 +393,8 @@ void fastboot_getvar(char *cmd_parameter, char *response)
 		fastboot_fail("missing var", response);
 	} else if (!strncmp("all", cmd_parameter, 3) && strlen(cmd_parameter) == 3) {
 		current_all_dispatch = 0;
+		current_all_part = 1;
+		current_all_field = 0;
 		fastboot_response(FASTBOOT_MULTIRESPONSE_START, response, NULL);
 	} else {
 #define FASTBOOT_ENV_PREFIX	"fastboot."

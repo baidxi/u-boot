@@ -11,6 +11,8 @@
 #include <malloc.h>
 #include <mapmem.h>
 #include <os.h>
+#include <splash.h>
+#include <string.h>
 #include <video.h>
 #include <video_console.h>
 #include <asm/test.h>
@@ -531,6 +533,207 @@ static int dm_test_video_bmp_comp(struct unit_test_state *uts)
 	return 0;
 }
 DM_TEST(dm_test_video_bmp_comp, UTF_SCAN_PDATA | UTF_SCAN_FDT);
+
+/* Read a pixel of the 16bpp frame buffer */
+static u16 video_fb_pix(struct video_priv *priv, int col, int row)
+{
+	return *(u16 *)(priv->fb + row * priv->line_length +
+		       col * VNBYTES(priv->bpix));
+}
+
+/* Copy a part of the 16bpp frame buffer, one pixel per entry */
+static void video_fb_copy(struct video_priv *priv, int col, int row,
+			  int width, int height, u16 *buf)
+{
+	int y;
+
+	for (y = 0; y < height; y++)
+		memcpy(buf + y * width,
+		       priv->fb + (row + y) * priv->line_length +
+		       col * VNBYTES(priv->bpix),
+		       width * sizeof(u16));
+}
+
+/*
+ * A bitmap on a rotated display. The panel is taken as it is; the user
+ * looks at it from the side the rotation makes the top. The image sits on
+ * the panel with its upper left pixel at @start, a step to the right in the
+ * image is a step of @right on the panel, a step down one of @down. The
+ * image is at (@vx, @vy) in the view of the user.
+ */
+struct bmp_rotation {
+	int start_col, start_row;
+	int right_col, right_row;
+	int down_col, down_row;
+	int vx, vy;
+};
+
+/* Describe a bitmap of the given size that covers 100, 100 on the panel */
+static void get_bmp_rotation(struct video_priv *priv, int rot, int width,
+			     int height, struct bmp_rotation *info)
+{
+	memset(info, 0, sizeof(*info));
+
+	switch (rot) {
+	case 1:
+		/* the top of the view is the right edge of the panel */
+		info->start_col = 100 + height - 1;
+		info->start_row = 100;
+		info->right_row = 1;
+		info->down_col = -1;
+		info->vx = info->start_row;
+		info->vy = priv->xsize - 1 - info->start_col;
+		break;
+	case 2:
+		/* the top of the view is the bottom edge of the panel */
+		info->start_col = 100 + width - 1;
+		info->start_row = 100 + height - 1;
+		info->right_col = -1;
+		info->down_row = -1;
+		info->vx = priv->xsize - 1 - info->start_col;
+		info->vy = priv->ysize - 1 - info->start_row;
+		break;
+	default:
+		/* the top of the view is the left edge of the panel */
+		info->start_col = 100;
+		info->start_row = 100 + width - 1;
+		info->right_row = -1;
+		info->down_col = 1;
+		info->vx = priv->ysize - 1 - info->start_row;
+		info->vy = info->start_col;
+	}
+}
+
+/* Move the image by (dx, dy) in the view of the user */
+static void bmp_rotation_move(struct bmp_rotation *info, int dx, int dy)
+{
+	info->start_col += dx * info->right_col + dy * info->down_col;
+	info->start_row += dx * info->right_row + dy * info->down_row;
+	info->vx += dx;
+	info->vy += dy;
+}
+
+/*
+ * Check the pixels of an image on a rotated display against a reference.
+ * Only the pixels left of column @cols and above row @rows of the image
+ * have to be there: the others are cut off at the edge of the panel.
+ */
+static int check_rotated_bmp(struct unit_test_state *uts,
+			     struct video_priv *priv,
+			     const struct bmp_rotation *info, const u16 *ref,
+			     int width, int height, int cols, int rows)
+{
+	int bx, by, col, row;
+
+	for (by = 0; by < rows; by++) {
+		for (bx = 0; bx < cols; bx++) {
+			col = info->start_col + bx * info->right_col +
+			      by * info->down_col;
+			row = info->start_row + bx * info->right_row +
+			      by * info->down_row;
+			ut_asserteq(ref[by * width + bx],
+				    video_fb_pix(priv, col, row));
+		}
+	}
+
+	return 0;
+}
+
+/* Check that the frame buffer shows its background colour at a pixel */
+static int check_bg_pixel(struct unit_test_state *uts,
+			  struct video_priv *priv, int col, int row)
+{
+	ut_asserteq(priv->colour_bg, video_fb_pix(priv, col, row));
+
+	return 0;
+}
+
+/*
+ * Test drawing a bitmap on a rotated display: the image has to come out
+ * turned by the rotation, wherever it is placed, centred or cut at the
+ * edge of the panel. The unrotated image is the reference.
+ */
+static int dm_test_video_bmp_rotation(struct unit_test_state *uts)
+{
+	const int cuts[] = { 20, 30 };
+	struct video_priv *priv;
+	struct udevice *dev;
+	static const char *const files[] = { "tools/logos/denx.bmp",
+					     "tools/logos/denx-comp.bmp" };
+	struct bmp_rotation info;
+	ulong width, height, addr;
+	uint bpix;
+	u16 *ref;
+	int f, rot;
+
+	ut_assertok(video_get_nologo(uts, &dev));
+	priv = dev_get_uclass_priv(dev);
+	ut_assertok(read_file(uts, files[0], &addr));
+	video_bmp_get_info(map_sysmem(addr, 0), &width, &height, &bpix);
+	ref = malloc(width * height * sizeof(*ref));
+	ut_assertnonnull(ref);
+
+	for (f = 0; f < ARRAY_SIZE(files); f++) {
+		for (rot = 1; rot <= 3; rot++) {
+			int view_width = rot % 2 ? priv->ysize : priv->xsize;
+			int view_height = rot % 2 ? priv->xsize : priv->ysize;
+			int fw = rot % 2 ? height : width;
+			int fh = rot % 2 ? width : height;
+
+			/* the unrotated image is the reference */
+			priv->rot = 0;
+			ut_assertok(video_clear(dev));
+			ut_assertok(read_file(uts, files[f], &addr));
+			ut_assertok(video_bmp_display(dev, addr, 100, 100, false));
+			video_fb_copy(priv, 100, 100, width, height, ref);
+
+			get_bmp_rotation(priv, rot, width, height, &info);
+			priv->rot = rot;
+
+			/* turned, at the place of the reference, nothing around it */
+			ut_assertok(video_clear(dev));
+			ut_assertok(video_bmp_display(dev, addr, info.vx, info.vy,
+						      false));
+			ut_assertok(check_rotated_bmp(uts, priv, &info, ref,
+						      width, height, width,
+						      height));
+			ut_assertok(check_bg_pixel(uts, priv, 99, 100));
+			ut_assertok(check_bg_pixel(uts, priv, 100, 99));
+			ut_assertok(check_bg_pixel(uts, priv, 100 + fw, 100));
+			ut_assertok(check_bg_pixel(uts, priv, 100, 100 + fh));
+
+			/* turned and centred in the view of the user */
+			bmp_rotation_move(&info,
+					  (view_width - width) / 2 - info.vx,
+					  (view_height - height) / 2 - info.vy);
+			ut_assertok(video_clear(dev));
+			ut_assertok(video_bmp_display(dev, addr, BMP_ALIGN_CENTER,
+						      BMP_ALIGN_CENTER, true));
+			ut_assertok(check_rotated_bmp(uts, priv, &info, ref,
+						      width, height, width,
+						      height));
+
+			/* turned, cut at the right and the bottom of the view */
+			bmp_rotation_move(&info,
+					  view_width - width + cuts[0] - info.vx,
+					  view_height - height + cuts[1] -
+					  info.vy);
+			ut_assertok(video_clear(dev));
+			ut_assertok(video_bmp_display(dev, addr, info.vx, info.vy,
+						      false));
+			ut_assertok(check_rotated_bmp(uts, priv, &info, ref,
+						      width, height,
+						      width - cuts[0],
+						      height - cuts[1]));
+		}
+	}
+
+	priv->rot = 0;
+	free(ref);
+
+	return 0;
+}
+DM_TEST(dm_test_video_bmp_rotation, UTF_SCAN_PDATA | UTF_SCAN_FDT);
 
 /* Test drawing a bitmap file on a 32bpp display */
 static int dm_test_video_comp_bmp32(struct unit_test_state *uts)

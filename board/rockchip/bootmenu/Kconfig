@@ -1,0 +1,258 @@
+menu "Rockchip boards bootmenu ui"
+
+config ROCKCHIP_BOOTMENU
+    bool "Rockchip boards bootmenu ui"
+    depends on ARCH_ROCKCHIP || COMPILE_TEST
+    default n
+    help
+        Enable the generic expo-based boot menu framework for Rockchip
+        boards. It provides a U-Boot command (rockchip_bootui) that shows
+        a graphical boot menu built with expo and can also keep the same
+        menu state in sync with a serial text menu.
+
+        This option only provides the framework and the command. The
+        board-specific menu items and flow (normal boot / loader mode /
+        fastboot mode / setup) must be registered by the board directory,
+        for example board/rockchip/evb_rk3588.
+
+        The serial text menu (ROCKCHIP_BOOTMENU_TUI), the graphical menu
+        (ROCKCHIP_BOOTMENU_GFX) and the input drivers are separate
+        options, so the serial text menu can be disabled independently.
+
+        If unsure, say N.
+
+config ROCKCHIP_BOOTMENU_BDEV
+    bool "Rockchip boards bootmenu block device helpers"
+    depends on ROCKCHIP_BOOTMENU
+    default y
+    help
+        Provide helper APIs for boot menu items that operate on block
+        devices, so board specific implementations do not have to
+        duplicate device scanning and selection logic.
+
+        The helpers scan block devices in the order given by the
+        boot_targets environment variable, read each device's partition
+        table at runtime, and show a selection menu when several usable
+        devices are found. Devices can be skipped or forced via
+        environment variables (the caller chooses the variable names).
+
+        If unsure, say Y.
+
+config ROCKCHIP_BOOTMENU_GFX
+    bool "Rockchip boards bootmenu graphics"
+    depends on ROCKCHIP_BOOTMENU
+    depends on VIDEO
+    default y
+    select EXPO
+    help
+        Show the boot menu on the display with the U-Boot expo/scene
+        framework. The menu is rendered through the video console and its
+        bitmap font, so no TrueType support is required.
+
+        The layout is computed from the runtime console geometry (columns,
+        rows and character size) rather than fixed pixel positions, so it
+        also works when the display is rotated with VIDEO_ROTATION_*.
+
+        The menu items and the current selection mirror the shared
+        bootmenu state, which is also shown by the serial text menu.
+
+        This option selects EXPO; a video device with a video console
+        child is required (see the display configuration fragment).
+
+        If unsure, say Y.
+
+config ROCKCHIP_BOOTMENU_USB_SERIAL
+    bool "Rockchip boards bootmenu usb serial"
+    depends on ROCKCHIP_BOOTMENU
+    depends on ARCH_ROCKCHIP
+    depends on DM
+    select USB_GADGET
+    select USB_GADGET_DOWNLOAD
+    select USB_FUNCTION_ACM
+    help
+        Add a "USB serial" item to the boot menu. Selecting it starts the
+        USB device controller as a CDC ACM (USB serial) gadget and adds
+        the "usbacm" stdio device to stdin/stdout/stderr, so a PC opening
+        the emulated serial port gets the U-Boot console.
+
+        The USB gadget stack and a USB device controller driver (for
+        example USB_DWC3_GADGET on RK3588) must be enabled, and the board
+        device tree must describe the controller in peripheral mode.
+
+        If unsure, say N.
+
+config ROCKCHIP_BOOTMENU_FASTBOOT
+    bool "Rockchip boards bootmenu fastboot"
+    depends on ROCKCHIP_BOOTMENU
+    depends on ROCKCHIP_BOOTMENU_BDEV
+    depends on ARCH_ROCKCHIP
+    depends on DM && MMC
+    select USB_GADGET
+    select USB_GADGET_DOWNLOAD
+    select USB_FUNCTION_FASTBOOT
+    select FASTBOOT
+    select CMD_FASTBOOT
+    select FASTBOOT_FLASH
+    help
+        Add fastboot support to the boot menu: the "Fastboot mode" item
+        shows the fastboot screen and runs "fastboot usb 0" on the
+        partition table of the selected storage device.
+
+        Storage devices are scanned in the order given by boot_targets
+        (for example "mmc1 mmc0 nvme scsi usb"). When more than one
+        usable device is found a selection menu is shown. The
+        environment variable "fastboot_skip" can skip devices by 0-based
+        index, label or interface, and "fastboot_dev" can force a device
+        by index, label or interface.
+
+        Partitions are not hard-coded: fastboot resolves each partition
+        name at runtime from the GPT/MBR partition table of the selected
+        device, so flash/erase/getvar follow whatever partition table is
+        present on the device.
+
+        The board configuration must enable a USB device controller
+        driver (for example USB_DWC3_GADGET on RK3588 with the controller
+        described in peripheral mode in the device tree).
+
+        If unsure, say N.
+
+config ROCKCHIP_BOOTMENU_TUI
+    bool "Rockchip boards bootmenu tui"
+    depends on ROCKCHIP_BOOTMENU
+    default n
+    help
+        Show a text version of the boot menu on the serial console while
+        the graphical expo menu is shown on the screen. The frame is
+        drawn with box-drawing characters (or an ASCII fallback, see
+        ROCKCHIP_BOOTMENU_TUI_ASCII) and is redrawn whenever the shared
+        bootmenu state changes, so the serial console mirrors the menu
+        items and the current selection on the display.
+
+        The serial text menu writes only to the serial console and never
+        to vidconsole, to avoid clashing with the expo framebuffer
+        drawing.
+
+        If unsure, say Y.
+
+config ROCKCHIP_BOOTMENU_TUI_ANSI
+    bool "Rockchip boards bootmenu ansi"
+    depends on ROCKCHIP_BOOTMENU_TUI
+    default y
+    help
+        Use ANSI/VT100 escape sequences (clear screen, cursor home, clear
+        line, colours and hide/show cursor) to redraw the serial text
+        menu in place when the selection changes.
+
+        Disable this if the serial terminal does not understand ANSI
+        sequences: a complete new frame is then printed on each state
+        change instead (plain scrolling output).
+
+        This option only selects the redraw method. It is independent of
+        ROCKCHIP_BOOTMENU_TUI_ASCII, which selects the frame characters,
+        so all four combinations are valid.
+
+        If unsure, say Y.
+
+config ROCKCHIP_BOOTMENU_TUI_ASCII
+    bool "Rockchip boards bootmenu ascii"
+    depends on ROCKCHIP_BOOTMENU_TUI
+    default n
+    help
+        Draw the serial text menu frame with plain ASCII characters
+        (+, -, |) instead of UTF-8 box-drawing characters.
+
+        Enable this for serial terminals that cannot display UTF-8
+        box-drawing characters. When disabled, UTF-8 box-drawing
+        characters are sent; the same strings can also be rendered on the
+        display because vidconsole converts them to CP437 glyphs via
+        console_utf_to_cp437().
+
+        This option only selects the frame characters. It is independent
+        of ROCKCHIP_BOOTMENU_TUI_ANSI, which selects the redraw method,
+        so all four combinations are valid.
+
+        If unsure, say N.
+
+config ROCKCHIP_BOOTMENU_ADC_KEYS
+    bool "Rockchip boards bootmenu adc keys"
+    depends on ROCKCHIP_BOOTMENU
+    depends on ARCH_ROCKCHIP
+    depends on DM && DM_GPIO
+    select ADC
+    select SARADC_ROCKCHIP
+    select DM_REGULATOR
+    select DM_REGULATOR_FIXED
+    select INPUT
+    select DM_KEYBOARD
+    select BUTTON
+    select BUTTON_ADC
+    select BUTTON_REMAP_PHONE_KEYS
+    select BUTTON_KEYBOARD
+    select BUTTON_CMD
+    help
+        Support the ADC volume keys on Rockchip boards as boot menu input.
+        This enables the Rockchip SARADC driver and the adc-keys button
+        driver, and wires the buttons into the button-kbd keyboard device
+        via BUTTON_REMAP_PHONE_KEYS, so volume up/down become Up/Down.
+
+        BUTTON_CMD is selected as well, so the board default environment
+        can map a held button to the boot menu (for example
+        "button_cmd_0_name=VOLUMEUP" and "button_cmd_0=rockboot_ui").
+
+        The required driver model, ADC, regulator and keyboard options are
+        selected here; the ADC keys themselves are described in the board
+        device tree.
+
+        If unsure, say N.
+
+config ROCKCHIP_BOOTMENU_PMIC_PWRKEY
+    bool "Rockchip boards bootmenu pmic pwrkey"
+    depends on ROCKCHIP_BOOTMENU
+    depends on DM && DM_GPIO && DM_PMIC
+    select PMIC_RK8XX
+    select INPUT
+    select DM_KEYBOARD
+    select BUTTON
+    select BUTTON_REMAP_PHONE_KEYS
+    select BUTTON_KEYBOARD
+    help
+        Support the RK806 PMIC power key (PWRON) as boot menu input.
+        The driver polls the RK806 interrupt status register, reports
+        KEY_POWER on a press edge, and BUTTON_REMAP_PHONE_KEYS maps it to
+        Enter so the power key can confirm a menu selection.
+
+        The RK806 bus driver (SPI or I2C) must be enabled by the board
+        configuration, and the power key node must reference the PMIC in
+        the board device tree.
+
+        If unsure, say N.
+
+config ROCKCHIP_BOOTMENU_BOOTCMD
+    string "Command used for normal boot"
+    depends on ROCKCHIP_BOOTMENU
+    default "bootflow scan -lb"
+    help
+        Command run by the "Normal boot" menu item. It must be the real
+        boot command and must not invoke rockboot_ui itself, otherwise
+        the menu would re-enter itself. The environment variable
+        "bootmenu_bootcmd" overrides this value when set.
+
+        The default matches the standard boot command used by the
+        Rockchip RK3588 configuration.
+
+config ROCKCHIP_BOOTMENU_TUI_WIDTH
+    int "Rockchip boards bootmenu tui width"
+    depends on ROCKCHIP_BOOTMENU_TUI
+    default 62
+    help
+        Width in columns of the serial text menu frame drawn on the
+        serial console.
+
+        U-Boot cannot query the size of the serial terminal, so the width
+        must be fixed at build time. It should be wide enough for the
+        longest menu item and the hint/help line; around 62 columns is
+        typical for the default boot menu layout.
+
+        If unsure, use 62.
+
+endmenu

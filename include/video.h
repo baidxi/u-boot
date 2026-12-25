@@ -74,8 +74,11 @@ enum video_format {
  *
  * @xsize:	Number of pixel columns (e.g. 1366)
  * @ysize:	Number of pixels rows (e.g.. 768)
- * @rot:	Display rotation (0=none, 1=90 degrees clockwise, etc.). THis
- *		does not affect @xsize and @ysize
+ * @rot:	Display rotation (0=none, 1=90 degrees clockwise, 2=180 degrees,
+ *		3=270 degrees clockwise). The content is drawn rotated, @xsize and
+ *		@ysize stay those of the frame buffer. A video driver may set it
+ *		in its probe(); the uclass fills in the rotation chosen with
+ *		CONFIG_VIDEO_ROTATION_90/180/270 when it is left at 0.
  * @bpix:	Encoded bits per pixel (enum video_log2_bpp)
  * @format:	Pixel format (enum video_format)
  * @vidconsole_drv_name:	Driver to use for the text console, NULL to

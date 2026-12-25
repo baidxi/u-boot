@@ -8,6 +8,7 @@
 #include <adc.h>
 #include <button.h>
 #include <log.h>
+#include <time.h>
 #include <dm.h>
 #include <dm/lists.h>
 #include <dm/of_access.h>
@@ -20,17 +21,31 @@
  * @channel: channel of the ADC device to probe the button state.
  * @min: minimal uV value to consider button as pressed.
  * @max: maximal uV value to consider button as pressed.
+ * @linux_code: linux key code of the button
+ * @debounce_ms: time in ms a new state must stay stable before it is
+ *	reported (0 disables debouncing)
+ * @seeded: true once the first raw sample initialized the debounce state
+ * @stable_state: debounced button state
+ * @cand_state: candidate new state waiting to be debounced
+ * @cand_since: time in ms when the candidate state was first seen
  */
 struct button_adc_priv {
-	struct udevice *adc;
-	int channel;
-	int min;
-	int max;
+ struct udevice *adc;
+ int channel;
+ int min;
+ int max;
+ int linux_code;
+ int debounce_ms;
+ bool seeded;
+ enum button_state_t stable_state;
+ enum button_state_t cand_state;
+ unsigned long cand_since;
 };
 
 static enum button_state_t button_adc_get_state(struct udevice *dev)
 {
 	struct button_adc_priv *priv = dev_get_priv(dev);
+	enum button_state_t raw;
 	unsigned int val;
 	int ret, uV;
 
@@ -46,7 +61,49 @@ static enum button_state_t button_adc_get_state(struct udevice *dev)
 	if (ret)
 		return ret;
 
-	return (uV >= priv->min && uV < priv->max) ? BUTTON_ON : BUTTON_OFF;
+	raw = (uV >= priv->min && uV < priv->max) ? BUTTON_ON : BUTTON_OFF;
+	if (!priv->debounce_ms) {
+		priv->stable_state = raw;
+		return raw;
+	}
+
+	/*
+	 * The first sample is reported directly: callers such as
+	 * process_button_cmds() poll a button only once at boot, and a key
+	 * that is already held must be seen as pressed.  The debounced state
+	 * stays at its initial value and this sample starts the candidate
+	 * window, so the same held key does not immediately generate a
+	 * navigation event when the menu starts polling the buttons.
+	 */
+	if (!priv->seeded) {
+		priv->seeded = true;
+		priv->cand_state = raw;
+		priv->cand_since = get_timer(0);
+		return raw;
+	}
+
+	/*
+	 * Debounce: only report the new state once the raw reading has stayed
+	 * at it for debounce_ms milliseconds.  Anything shorter is treated as
+	 * contact bounce or ADC noise and ignored.
+	 */
+	if (raw == priv->stable_state) {
+		priv->cand_state = raw;
+		return priv->stable_state;
+	}
+
+	if (raw != priv->cand_state) {
+		priv->cand_state = raw;
+		priv->cand_since = get_timer(0);
+		return priv->stable_state;
+	}
+
+	if (get_timer(priv->cand_since) >= priv->debounce_ms) {
+		priv->stable_state = raw;
+		priv->cand_state = raw;
+	}
+
+	return priv->stable_state;
 }
 
 static int button_adc_of_to_plat(struct udevice *dev)
@@ -105,6 +162,20 @@ static int button_adc_of_to_plat(struct udevice *dev)
 
 	priv->max = voltage + (up_threshold - voltage) / 2;
 
+	priv->linux_code = 0;
+	dev_read_u32(dev, "linux,code", &priv->linux_code);
+
+	/*
+	 * Optional debounce time in milliseconds; may be set on the button
+	 * or inherited from the adc-keys node.
+	 */
+	priv->debounce_ms = dev_read_u32_default(dev, "debounce-interval", 0);
+	if (!priv->debounce_ms)
+		priv->debounce_ms = dev_read_u32_default(dev->parent,
+							 "debounce-interval", 0);
+	priv->stable_state = BUTTON_OFF;
+	priv->cand_state = BUTTON_OFF;
+
 	return ret;
 }
 
@@ -136,8 +207,19 @@ static int button_adc_bind(struct udevice *parent)
 	return 0;
 }
 
+static int button_adc_get_code(struct udevice *dev)
+{
+	struct button_adc_priv *priv = dev_get_priv(dev);
+
+	if (!priv || !priv->linux_code)
+		return -ENODATA;
+
+	return priv->linux_code;
+}
+
 static const struct button_ops button_adc_ops = {
 	.get_state	= button_adc_get_state,
+	.get_code	= button_adc_get_code,
 };
 
 static const struct udevice_id button_adc_ids[] = {

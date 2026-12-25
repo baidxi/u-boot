@@ -29,6 +29,15 @@
 #include "vidconsole_internal.h"
 
 /*
+ * Rotation of the display content chosen in the configuration, in the coding
+ * of struct video_priv.rot
+ */
+#define VIDEO_CONFIG_ROTATION \
+	(IS_ENABLED(CONFIG_VIDEO_ROTATION_90) ? 1 : \
+	 IS_ENABLED(CONFIG_VIDEO_ROTATION_180) ? 2 : \
+	 IS_ENABLED(CONFIG_VIDEO_ROTATION_270) ? 3 : 0)
+
+/*
  * Theory of operation:
  *
  * Before relocation each device is bound. The driver for each device must
@@ -680,12 +689,16 @@ static int video_post_probe(struct udevice *dev)
 	if (!CONFIG_IS_ENABLED(NO_FB_CLEAR))
 		video_clear(dev);
 
+	/* the rotation of the configuration applies unless the driver chose one */
+	if (!priv->rot)
+		priv->rot = VIDEO_CONFIG_ROTATION;
+
 	/*
 	 * Create a text console device. For now we always do this, although
 	 * it might be useful to support only bitmap drawing on the device
 	 * for boards that don't need to display text. We create a TrueType
-	 * console if enabled, a rotated console if the video driver requests
-	 * it, otherwise a normal console.
+	 * console if enabled, a rotated console if the display is rotated,
+	 * otherwise a normal console.
 	 *
 	 * The console can be override by setting vidconsole_drv_name before
 	 * probing this video driver, or in the probe() method.

@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * Fily F12 Pro (RK3588S) U-Boot specific device tree additions.
+ */
+
+#include <dt-bindings/clock/rockchip,rk3588-cru.h>
+
+#include "rk3588s-u-boot.dtsi"
+
+/ {
+	chosen {
+		u-boot,spl-boot-order = "same-as-spl", &sdhci;
+	};
+};
+
+&sdhci {
+	cap-mmc-highspeed;
+	mmc-hs200-1_8v;
+};
+
+/*
+ * Display: the VOP2 has to be bound before relocation, otherwise its frame
+ * buffer is not reserved from the video memory.  Video port 2 takes its
+ * pixel clock from the video PLL, so that the rate of the panel mode can be
+ * set exactly.
+ */
+&vop {
+	bootph-some-ram;
+	status = "okay";
+
+	assigned-clocks = <&cru DCLK_VOP2_SRC>;
+	assigned-clock-parents = <&cru PLL_V0PLL>;
+
+	/*
+	 * The frame buffer goes to the reserved memory of the kernel's device
+	 * tree as well: the kernel then scans the image shown here out of it
+	 * until its first modeset instead of allocating over it.
+	 */
+	rockchip,boot-framebuffer = <&boot_fb>;
+};
+
+/*
+ * The stock firmware brings the panel of this board up only with the lanes
+ * at the highest voltage swing and without any boost: its device tree holds
+ * this table for the combo PHY, one entry of six bytes (drive level, post
+ * level, both driver currents, accelerator enable and level) for every
+ * voltage swing and pre-emphasis level the sink can ask for.
+ */
+&hdptxphy0 {
+	training-table = /bits/ 8 <
+		/* voltage swing 0, pre-emphasis 0 to 3 */
+		0x0d 0x00 0x00 0x00 0x00 0x00	0x0d 0x00 0x00 0x00 0x00 0x00
+		0x0d 0x00 0x00 0x00 0x00 0x00	0x0d 0x00 0x00 0x00 0x00 0x00
+		/* voltage swing 1, pre-emphasis 0 to 2 */
+		0x0d 0x00 0x00 0x00 0x00 0x00	0x0d 0x00 0x00 0x00 0x00 0x00
+		0x0d 0x00 0x00 0x00 0x00 0x00
+		/* voltage swing 2, pre-emphasis 0 and 1 */
+		0x0d 0x00 0x00 0x00 0x00 0x00	0x0d 0x00 0x00 0x00 0x00 0x00
+		/* voltage swing 3, pre-emphasis 0 */
+		0x0d 0x00 0x00 0x00 0x00 0x00
+	>;
+};
+
+/*
+ * U-Boot rockusb loader mode uses OTG0 in peripheral mode.  The USBDP PHY
+ * node is disabled in the SoC dtsi, so enable it (and the USB2 OTG PHY) for
+ * the U-Boot control DT as well; otherwise DWC3 gadget probe fails with
+ * -ENODEV and rockusb cannot find a UDC.
+ */
+&u2phy0 {
+	status = "okay";
+};
+
+&u2phy0_otg {
+	status = "okay";
+};
+
+&usbdp_phy0 {
+	status = "okay";
+};
+
+&usb_host0_xhci {
+	dr_mode = "peripheral";
+	maximum-speed = "high-speed";
+	status = "okay";
+};

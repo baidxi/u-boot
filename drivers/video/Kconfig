@@ -209,6 +209,48 @@ config CONSOLE_ROTATION
 	  struct video_priv: 0=unrotated, 1=90 degrees clockwise, 2=180
 	  degrees, 3=270 degrees.
 
+choice
+	prompt "Display rotation"
+	default VIDEO_ROTATION_NONE
+	help
+	  Rotate everything U-Boot draws on the display: the text console,
+	  the logo and the bitmaps of "bmp display". The frame buffer keeps
+	  the resolution of the panel, only the content is drawn rotated.
+	  Use this when the panel is mounted the turned way around in its
+	  device. The angle is the one the content is rotated by; 90 degrees,
+	  for example, puts the top of the text at the right edge of the
+	  panel. Coordinates given to bitmap functions count from the upper
+	  left corner of the rotated view.
+
+config VIDEO_ROTATION_NONE
+	bool "0 degrees"
+	help
+	  The content is drawn as it is: the top of the panel is the top of
+	  the display.
+
+config VIDEO_ROTATION_90
+	bool "90 degrees clockwise"
+	select CONSOLE_ROTATION
+	help
+	  The content is turned by 90 degrees: the top of the display is the
+	  right edge of the panel.
+
+config VIDEO_ROTATION_180
+	bool "180 degrees"
+	select CONSOLE_ROTATION
+	help
+	  The content is turned upside down: the top of the display is the
+	  bottom edge of the panel.
+
+config VIDEO_ROTATION_270
+	bool "270 degrees clockwise"
+	select CONSOLE_ROTATION
+	help
+	  The content is turned by 270 degrees: the top of the display is
+	  the left edge of the panel.
+
+endchoice
+
 config CONSOLE_TRUETYPE
 	bool "Support a console that uses TrueType fonts"
 	select X86_HARDFP if X86

@@ -482,10 +482,15 @@ static void reboot_recovery(char *cmd_parameter, char *response)
 static void __maybe_unused oem_format(char *cmd_parameter, char *response)
 {
 	char cmdbuf[32];
-	const int mmc_dev = config_opt_enabled(CONFIG_FASTBOOT_FLASH_MMC,
-					       CONFIG_FASTBOOT_FLASH_MMC_DEV, -1);
+	int mmc_dev = -1;
 
-	if (!env_get("partitions")) {
+#if IS_ENABLED(CONFIG_FASTBOOT_FLASH_MMC)
+	mmc_dev = fastboot_mmc_get_dev();
+#endif
+
+	if (mmc_dev < 0) {
+		fastboot_fail("not an MMC device", response);
+	} else if (!env_get("partitions")) {
 		fastboot_fail("partitions not set", response);
 	} else {
 		sprintf(cmdbuf, "gpt write mmc %x $partitions", mmc_dev);
@@ -505,11 +510,19 @@ static void __maybe_unused oem_format(char *cmd_parameter, char *response)
 static void __maybe_unused oem_partconf(char *cmd_parameter, char *response)
 {
 	char cmdbuf[32];
-	const int mmc_dev = config_opt_enabled(CONFIG_FASTBOOT_FLASH_MMC,
-					       CONFIG_FASTBOOT_FLASH_MMC_DEV, -1);
+	int mmc_dev = -1;
+
+#if IS_ENABLED(CONFIG_FASTBOOT_FLASH_MMC)
+	mmc_dev = fastboot_mmc_get_dev();
+#endif
 
 	if (!cmd_parameter) {
 		fastboot_fail("Expected command parameter", response);
+		return;
+	}
+
+	if (mmc_dev < 0) {
+		fastboot_fail("not an MMC device", response);
 		return;
 	}
 
@@ -531,11 +544,19 @@ static void __maybe_unused oem_partconf(char *cmd_parameter, char *response)
 static void __maybe_unused oem_bootbus(char *cmd_parameter, char *response)
 {
 	char cmdbuf[32];
-	const int mmc_dev = config_opt_enabled(CONFIG_FASTBOOT_FLASH_MMC,
-					       CONFIG_FASTBOOT_FLASH_MMC_DEV, -1);
+	int mmc_dev = -1;
+
+#if IS_ENABLED(CONFIG_FASTBOOT_FLASH_MMC)
+	mmc_dev = fastboot_mmc_get_dev();
+#endif
 
 	if (!cmd_parameter) {
 		fastboot_fail("Expected command parameter", response);
+		return;
+	}
+
+	if (mmc_dev < 0) {
+		fastboot_fail("not an MMC device", response);
 		return;
 	}
 

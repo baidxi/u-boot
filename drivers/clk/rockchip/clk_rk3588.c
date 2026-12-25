@@ -957,7 +957,9 @@ static ulong rk3588_aclk_vop_get_clk(struct rk3588_clk_priv *priv, ulong clk_id)
 			return 100 * MHz;
 		else
 			return OSC_HZ;
+	/* HCLK_VOP is only a gate on its root */
 	case HCLK_VOP_ROOT:
+	case HCLK_VOP:
 		con = readl(&cru->clksel_con[110]);
 		sel = (con & HCLK_VOP_ROOT_SEL_MASK) >> HCLK_VOP_ROOT_SEL_SHIFT;
 		if (sel == HCLK_VOP_ROOT_SEL_200M)
@@ -965,6 +967,15 @@ static ulong rk3588_aclk_vop_get_clk(struct rk3588_clk_priv *priv, ulong clk_id)
 		else if (sel == HCLK_VOP_ROOT_SEL_100M)
 			return 100 * MHz;
 		else if (sel == HCLK_VOP_ROOT_SEL_50M)
+			return 50 * MHz;
+		else
+			return OSC_HZ;
+	case PCLK_VOP_ROOT:
+		con = readl(&cru->clksel_con[110]);
+		sel = (con & PCLK_VOP_ROOT_SEL_MASK) >> PCLK_VOP_ROOT_SEL_SHIFT;
+		if (sel == PCLK_VOP_ROOT_SEL_100M)
+			return 100 * MHz;
+		else if (sel == PCLK_VOP_ROOT_SEL_50M)
 			return 50 * MHz;
 		else
 			return OSC_HZ;
@@ -1607,6 +1618,8 @@ static ulong rk3588_clk_get_rate(struct clk *clk)
 	case ACLK_VOP:
 	case ACLK_VOP_LOW_ROOT:
 	case HCLK_VOP_ROOT:
+	case HCLK_VOP:
+	case PCLK_VOP_ROOT:
 		rate = rk3588_aclk_vop_get_clk(priv, clk->id);
 		break;
 	case DCLK_VOP0:
@@ -1910,9 +1923,69 @@ static int rk3588_clk_set_parent(struct clk *clk, struct clk *parent)
 }
 #endif
 
+/*
+ * Gates of the display clocks: the register of CLKGATE_CON and the bit in
+ * it. The gates are open out of reset, but the OS that ran before U-Boot
+ * closes the clocks it does not use, so the display drivers enable theirs.
+ * A clock has an entry for every gate on its way, e.g. the one of its parent.
+ */
+#define RK3588_GATE(id, con, bit)	{ id, con, BIT(bit) }
+
+static const struct rk3588_gate {
+	unsigned long id;
+	u8 con;
+	u32 bit;
+} rk3588_gates[] = {
+	/* VOP: AXI, AHB and APB clocks with their roots */
+	RK3588_GATE(ACLK_VOP_ROOT, 52, 0),
+	RK3588_GATE(ACLK_VOP_LOW_ROOT, 52, 1),
+	RK3588_GATE(HCLK_VOP_ROOT, 52, 2),
+	RK3588_GATE(PCLK_VOP_ROOT, 52, 3),
+	RK3588_GATE(HCLK_VOP, 52, 8),
+	RK3588_GATE(ACLK_VOP, 52, 9),
+	/* VOP: pixel clocks with their sources */
+	RK3588_GATE(DCLK_VOP0_SRC, 52, 10),
+	RK3588_GATE(DCLK_VOP1_SRC, 52, 11),
+	RK3588_GATE(DCLK_VOP2_SRC, 52, 12),
+	RK3588_GATE(DCLK_VOP0, 52, 13),
+	RK3588_GATE(DCLK_VOP1, 53, 0),
+	RK3588_GATE(DCLK_VOP2, 53, 1),
+	RK3588_GATE(DCLK_VOP3, 53, 2),
+	/* VO1: the eDP TX, with the GRF of its interface enable, and its PHY */
+	RK3588_GATE(PCLK_S_EDP0, 59, 14),
+	RK3588_GATE(PCLK_VO1GRF, 59, 4),
+	RK3588_GATE(PCLK_VO1GRF, 59, 12),
+	RK3588_GATE(PCLK_EDP0, 59, 4),
+	RK3588_GATE(PCLK_EDP0, 59, 12),
+	RK3588_GATE(PCLK_EDP0, 62, 0),
+	RK3588_GATE(CLK_EDP0_24M, 62, 1),
+	RK3588_GATE(PCLK_HDPTX0, 72, 5),
+};
+
+static int rk3588_clk_enable(struct clk *clk)
+{
+	struct rk3588_clk_priv *priv = dev_get_priv(clk->dev);
+	bool known = false;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(rk3588_gates); i++) {
+		if (rk3588_gates[i].id != clk->id)
+			continue;
+
+		/* a set bit gates the clock off */
+		rk_clrreg(&priv->cru->clkgate_con[rk3588_gates[i].con],
+			  rk3588_gates[i].bit);
+		known = true;
+	}
+
+	/* the gate of every other clock is left as it is out of reset */
+	return known ? 0 : -ENOSYS;
+}
+
 static struct clk_ops rk3588_clk_ops = {
 	.get_rate = rk3588_clk_get_rate,
 	.set_rate = rk3588_clk_set_rate,
+	.enable = rk3588_clk_enable,
 #if (CONFIG_IS_ENABLED(OF_CONTROL)) || (!CONFIG_IS_ENABLED(OF_PLATDATA))
 	.set_parent = rk3588_clk_set_parent,
 #endif

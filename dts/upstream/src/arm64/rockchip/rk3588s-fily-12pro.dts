@@ -1,0 +1,384 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * Fily F12 Pro (RK3588S) board device tree for U-Boot.
+ * Hardware description matches kernel/linux-6.18.67/arch/arm64/boot/dts/rockchip/rk3588s-fily-12pro.dts.
+ * The fily12pro has eMMC only (no SD card slot) and a BQ25703 charger
+ * (mainline U-Boot has no bq25703 driver, only the CW2015 fuel gauge and the
+ * FUSB302 Type-C controller are described here).
+ * The display is an eDP panel on video port 2, behind the eDP TX controller
+ * and the HDMI TX/eDP combo PHY.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/linux-event-codes.h>
+#include <dt-bindings/pinctrl/rockchip.h>
+#include <dt-bindings/soc/rockchip,vop2.h>
+#include <dt-bindings/usb/pd.h>
+#include "rk3588s.dtsi"
+
+/ {
+	model = "Fily F12 Pro (RK3588S)";
+	compatible = "fily,f12pro", "rockchip,rk3588s";
+
+	aliases {
+		mmc0 = &sdhci;
+	};
+
+	chosen {
+		stdout-path = "serial2:1500000n8";
+	};
+
+	vcc5v0_sys: regulator-vcc5v0-sys {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc5v0_sys";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+	};
+
+	vcc5v0_usbdcin: regulator-vcc5v0-usbdcin {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc5v0_usbdcin";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+	};
+
+	vcc5v0_host: regulator-vcc5v0-host {
+		compatible = "regulator-fixed";
+		enable-active-high;
+		gpio = <&gpio4 RK_PB5 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&vcc5v0_host_en>;
+		regulator-name = "vcc5v0_host";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		vin-supply = <&vcc5v0_sys>;
+	};
+
+	/*
+	 * eDP panel backlight: pwm13 on its m1 pin group (GPIO4_B6), 40 kHz,
+	 * with the enable on GPIO4_A3.  The stock brightness table is left
+	 * out, U-Boot drives the backlight with the level it asks for.
+	 */
+	backlight: backlight {
+		compatible = "pwm-backlight";
+		enable-gpios = <&gpio4 RK_PA3 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&lcd_bl_en>;
+		pwms = <&pwm13 0 25000 0>;
+		default-brightness-level = <128>;
+	};
+
+	/* Panel voltage enable: GPIO4_A4, the enable GPIO of the stock panel */
+	vcc3v3_lcd_n: regulator-vcc3v3-lcd {
+		compatible = "regulator-fixed";
+		enable-active-high;
+		gpio = <&gpio4 RK_PA4 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&lcd_pwr_en>;
+		regulator-max-microvolt = <3300000>;
+		regulator-min-microvolt = <3300000>;
+		regulator-name = "vcc3v3_lcd0_n";
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/*
+		 * Frame buffer of U-Boot: the image it leaves on the panel is
+		 * scanned out of here by the kernel until its first modeset
+		 * (rockchip,boot-framebuffer of the VOP), the same region as in
+		 * the device tree of the kernel, so the kernel keeps its hands
+		 * off it.  32 MiB in DRAM that neither the boot chain (below
+		 * 12 MiB, at 0x20000000 and at 0x30000000) nor the load
+		 * addresses of U-Boot (up to 0x12400000 for its distro boot,
+		 * top of DRAM for itself and its Android boot) uses.
+		 */
+		boot_fb: boot-framebuffer@18000000 {
+			reg = <0x0 0x18000000 0x0 0x02000000>;
+			no-map;
+		};
+	};
+
+	/*
+	 * SARADC reference for the volume keys below.  The stock hardware runs
+	 * the analog reference at 1.8V; U-Boot has no PMIC regulator child for
+	 * it, so describe it as an always-on fixed rail.
+	 */
+	vcc_1v8_s0: regulator-vcc-1v8-s0 {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc_1v8_s0";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	/*
+	 * Volume keys on SARADC channel 1, same thresholds as the kernel DTS:
+	 * VOLUMEUP 17mV, VOLUMEDOWN 417mV, key-up 1.8V.  With
+	 * CONFIG_BUTTON_REMAP_PHONE_KEYS they become Up/Down keys.
+	 */
+	adc_keys: adc-keys {
+		compatible = "adc-keys";
+		io-channels = <&saradc 1>;
+		io-channel-names = "buttons";
+		keyup-threshold-microvolt = <1800000>;
+		poll-interval = <100>;
+		debounce-interval = <50>;
+
+		button-vol-up {
+			label = "VOLUMEUP";
+			linux,code = <KEY_VOLUMEUP>;
+			press-threshold-microvolt = <17000>;
+		};
+
+		button-vol-down {
+			label = "VOLUMEDOWN";
+			linux,code = <KEY_VOLUMEDOWN>;
+			press-threshold-microvolt = <417000>;
+		};
+	};
+
+	/*
+	 * RK806 PMIC power key (PWRON).  Exposed as a button so button-kbd
+	 * turns it into Enter (BUTTON_REMAP_PHONE_KEYS maps KEY_POWER to
+	 * KEY_ENTER).
+	 */
+	pmic-pwrkey {
+		compatible = "rockchip,rk806-pwrkey";
+		label = "POWER";
+		linux,code = <KEY_POWER>;
+		debounce-interval = <50>;
+		rockchip,pmic = <&rk806>;
+	};
+};
+
+&pinctrl {
+	lcd {
+		/* panel backlight enable (GPIO4_A3) */
+		lcd_bl_en: lcd-bl-en {
+			rockchip,pins = <4 RK_PA3 RK_FUNC_GPIO &pcfg_pull_up>;
+		};
+
+		/* panel voltage enable (GPIO4_A4) */
+		lcd_pwr_en: lcd-pwr-en {
+			rockchip,pins = <4 RK_PA4 RK_FUNC_GPIO &pcfg_pull_up>;
+		};
+	};
+
+	usb {
+		vcc5v0_host_en: vcc5v0-host-en {
+			rockchip,pins = <4 RK_PB5 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+	};
+};
+
+&sdhci {
+	bus-width = <8>;
+	no-sdio;
+	no-sd;
+	non-removable;
+	max-frequency = <150000000>;
+	mmc-hs200-1_8v;
+	status = "okay";
+};
+
+/* eDP backlight: pwm13 on the stock m1 pin group */
+&pwm13 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pwm13m1_pins>;
+	status = "okay";
+};
+
+/*
+ * eDP display pipeline: panel <- edp0 <- video port 2, as the stock firmware
+ * routes it (route-edp0).  The HPD line of the panel is not wired to the
+ * SoC.  The panel has no timing in the device tree, the eDP driver reads the
+ * EDID over the AUX channel; the delays are the stock ones.
+ */
+&edp0 {
+	force-hpd;
+	status = "okay";
+
+	aux-bus {
+		panel {
+			compatible = "simple-panel";
+			backlight = <&backlight>;
+			power-supply = <&vcc3v3_lcd_n>;
+			prepare-delay-ms = <200>;
+			enable-delay-ms = <200>;
+			no-hpd;
+
+			port {
+				panel_in_edp0: endpoint {
+					remote-endpoint = <&edp0_out_panel>;
+				};
+			};
+		};
+	};
+};
+
+&edp0_in {
+	edp0_in_vp2: endpoint {
+		remote-endpoint = <&vp2_out_edp0>;
+	};
+};
+
+&edp0_out {
+	edp0_out_panel: endpoint {
+		remote-endpoint = <&panel_in_edp0>;
+	};
+};
+
+/* HDMI/eDP combo PHY of the SoC: carries the main link lanes and AUX of edp0 */
+&hdptxphy0 {
+	status = "okay";
+};
+
+&vp2 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	vp2_out_edp0: endpoint@ROCKCHIP_VOP2_EP_EDP0 {
+		reg = <ROCKCHIP_VOP2_EP_EDP0>;
+		remote-endpoint = <&edp0_in_vp2>;
+	};
+};
+
+&uart2 {
+	pinctrl-0 = <&uart2m0_xfer>;
+	status = "okay";
+};
+
+&u2phy0 {
+	status = "okay";
+};
+
+&u2phy0_otg {
+	status = "okay";
+};
+
+&u2phy2 {
+	status = "okay";
+};
+
+&u2phy2_host {
+	phy-supply = <&vcc5v0_host>;
+	status = "okay";
+};
+
+&u2phy3 {
+	status = "okay";
+};
+
+&u2phy3_host {
+	phy-supply = <&vcc5v0_host>;
+	status = "okay";
+};
+
+&usb_host0_ehci {
+	status = "okay";
+};
+
+&usb_host0_ohci {
+	status = "okay";
+};
+
+&usb_host1_ehci {
+	status = "okay";
+};
+
+&usb_host1_ohci {
+	status = "okay";
+};
+
+&usb_host0_xhci {
+	dr_mode = "peripheral";
+	status = "okay";
+};
+
+&i2c6 {
+	pinctrl-0 = <&i2c6m3_xfer>;
+	pinctrl-names = "default";
+	status = "okay";
+
+	fusb302: typec@22 {
+		compatible = "fcs,fusb302";
+		reg = <0x22>;
+		status = "okay";
+
+		connector {
+			compatible = "usb-c-connector";
+			data-role = "dual";
+			label = "USB-C";
+			op-sink-microwatt = <1000000>;
+			power-role = "dual";
+			self-powered;
+			/* 5V only per board power design */
+			sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM)>;
+			source-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM)>;
+			try-power-role = "sink";
+		};
+	};
+
+	battery@62 {
+		compatible = "cellwise,cw2015";
+		reg = <0x62>;
+		cellwise,battery-profile = /bits/ 8
+			<0x17 0x67 0x81 0x6e 0x68 0x65 0x64 0x55
+			 0x78 0x4a 0x55 0x55 0x59 0x52 0x42 0x36
+			 0x2c 0x21 0x19 0x13 0x22 0x33 0x42 0x4f
+			 0x1f 0x84 0x06 0x66 0x19 0x33 0x52 0x6c
+			 0x7d 0x7d 0x7c 0x80 0x3f 0x1b 0x5c 0x46
+			 0x0a 0x44 0x1e 0x54 0x87 0x93 0x98 0x33
+			 0x50 0x76 0x9a 0xa9 0x80 0x76 0x89 0xcb
+			 0x2f 0x00 0x64 0xa5 0xb5 0x1c 0xf0 0x31>;
+		cellwise,dual-cell = <1>;
+	};
+};
+
+/* RK806 system PMIC on SPI2, needed for system power-off */
+&spi2 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	num-cs = <1>;
+	pinctrl-0 = <&spi2m2_pins>, <&spi2m2_cs0>;
+	pinctrl-names = "default";
+	status = "okay";
+
+	rk806: pmic@0 {
+		compatible = "rockchip,rk806";
+		reg = <0>;
+		spi-max-frequency = <1000000>;
+		system-power-controller;
+
+		/*
+		 * PWRON key long-press action (RK806 PWRON_KEY, 0x76).  The PMIC
+		 * defaults to "power off after 6s", but with USB power present it
+		 * powers back on right after turning off.
+		 */
+		long-press-off-time-sec = <6>;
+		long-press-restart = <0>;
+
+		/*
+		 * Minimal: the rk8xx driver only binds when a regulators subnode
+		 * exists.  Rails are already up, nothing is driven from U-Boot.
+		 */
+		regulators {
+		};
+	};
+};
+
+/* SARADC used by the volume key ladder */
+&saradc {
+	vref-supply = <&vcc_1v8_s0>;
+	status = "okay";
+};

@@ -133,6 +133,7 @@ struct f_rockusb {
 	struct usb_function usb_function;
 	struct usb_ep *in_ep, *out_ep;
 	struct usb_request *in_req;	/* IN: CSW/status and upload chunks */
+	bool in_req_busy;		/* in_req is currently queued */
 	struct usb_request *out_req;	/* OUT: CBW command requests */
 	struct rockusb_out_ctx out_ctx[ROCKUSB_OUT_REQUESTS];
 	char *dev_type;

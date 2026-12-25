@@ -1122,6 +1122,7 @@ endif
 libs-$(CONFIG_$(PHASE_)UNIT_TEST) += test/
 
 libs-y += $(if $(wildcard $(srctree)/board/$(BOARDDIR)/Makefile),board/$(BOARDDIR)/)
+libs-$(CONFIG_ROCKCHIP_BOOTMENU) += board/rockchip/bootmenu/
 
 libs-y := $(sort $(libs-y))
 

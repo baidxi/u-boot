@@ -164,7 +164,11 @@ struct usb_endpoint_descriptor *hs)
 
 static void rockusb_complete(struct usb_ep *ep, struct usb_request *req)
 {
+	struct f_rockusb *f_rkusb = get_rkusb();
 	int status = req->status;
+
+	if (f_rkusb)
+		f_rkusb->in_req_busy = false;
 
 	if (!status)
 		return;
@@ -226,6 +230,8 @@ static void rockusb_disable(struct usb_function *f)
 {
 	struct f_rockusb *f_rkusb = func_to_rockusb(f);
 	int i;
+
+	f_rkusb->in_req_busy = false;
 
 	usb_ep_disable(f_rkusb->out_ep);
 	usb_ep_disable(f_rkusb->in_ep);
@@ -330,6 +336,7 @@ static int rockusb_set_alt(struct usb_function *f, unsigned int interface,
 		goto err;
 	}
 	f_rkusb->in_req->complete = rockusb_complete;
+	f_rkusb->in_req_busy = false;
 
 	f_rkusb->dl_active = false;
 	f_rkusb->dl_failed = false;
@@ -400,16 +407,31 @@ DECLARE_GADGET_BIND_CALLBACK(usb_dnl_rockusb, rockusb_add);
 
 static int rockusb_tx_write(const char *buffer, unsigned int buffer_size)
 {
-	struct usb_request *in_req = rockusb_func->in_req;
+	struct f_rockusb *f_rkusb = rockusb_func;
+	struct usb_request *in_req = f_rkusb->in_req;
 	int ret;
 
 	memcpy(in_req->buf, buffer, buffer_size);
 	in_req->length = buffer_size;
 	debug("Transferring 0x%x bytes\n", buffer_size);
-	usb_ep_dequeue(rockusb_func->in_ep, in_req);
-	ret = usb_ep_queue(rockusb_func->in_ep, in_req, 0);
+
+	/*
+	 * Only cancel a request that is still queued; once it has completed
+	 * the gadget layer has already given it back and calling
+	 * usb_ep_dequeue() on it makes controller drivers (e.g. DWC3) log a
+	 * "request was not queued" error.
+	 */
+	if (f_rkusb->in_req_busy) {
+		usb_ep_dequeue(f_rkusb->in_ep, in_req);
+		f_rkusb->in_req_busy = false;
+	}
+
+	ret = usb_ep_queue(f_rkusb->in_ep, in_req, 0);
 	if (ret)
 		printf("Error %d on queue\n", ret);
+	else
+		f_rkusb->in_req_busy = true;
+
 	return 0;
 }
 
@@ -471,6 +493,9 @@ static void tx_handler_send_csw(struct usb_ep *ep, struct usb_request *req)
 	struct f_rockusb *f_rkusb = get_rkusb();
 	int status = req->status;
 
+	if (f_rkusb)
+		f_rkusb->in_req_busy = false;
+
 	if (status)
 		debug("status: %d ep '%s' trans: %d\n",
 		      status, ep->name, req->actual);
@@ -504,6 +529,9 @@ static void tx_handler_ul_image(struct usb_ep *ep, struct usb_request *req)
 	struct usb_request *in_req = rockusb_func->in_req;
 	unsigned int transfer_size, blkcount;
 	int blks, ret;
+
+	if (f_rkusb)
+		f_rkusb->in_req_busy = false;
 
 	/* Print error status of previous transfer */
 	if (req->status)
@@ -553,6 +581,8 @@ static void tx_handler_ul_image(struct usb_ep *ep, struct usb_request *req)
 	ret = usb_ep_queue(rockusb_func->in_ep, in_req, 0);
 	if (ret)
 		printf("Error %d on queue\n", ret);
+	else
+		f_rkusb->in_req_busy = true;
 }
 
 static void rockusb_arm_command(struct f_rockusb *f_rkusb)
@@ -1085,6 +1115,9 @@ void __weak rkusb_set_reboot_flag(int flag)
 static void compl_do_reset(struct usb_ep *ep, struct usb_request *req)
 {
 	struct f_rockusb *f_rkusb = get_rkusb();
+
+	if (f_rkusb)
+		f_rkusb->in_req_busy = false;
 
 	rkusb_set_reboot_flag(f_rkusb->reboot_flag);
 	do_reset(NULL, 0, 0, NULL);

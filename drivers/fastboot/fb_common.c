@@ -14,6 +14,7 @@
 #include <command.h>
 #include <env.h>
 #include <fastboot.h>
+#include <fb_mmc.h>
 #include <net.h>
 #include <vsprintf.h>
 
@@ -98,15 +99,16 @@ int __weak fastboot_set_reboot_flag(enum fastboot_reboot_reason reason)
 		[FASTBOOT_REBOOT_REASON_RECOVERY] = "boot-recovery"
 	};
 
-	int device = config_opt_enabled(CONFIG_FASTBOOT_FLASH_BLOCK,
-					CONFIG_FASTBOOT_FLASH_BLOCK_DEVICE_ID, -1);
-	if (device == -1) {
-		device = config_opt_enabled(CONFIG_FASTBOOT_FLASH_MMC,
-					    CONFIG_FASTBOOT_FLASH_MMC_DEV, -1);
-	}
-	const char *bcb_iface = config_opt_enabled(CONFIG_FASTBOOT_FLASH_BLOCK,
-						   CONFIG_FASTBOOT_FLASH_BLOCK_INTERFACE_NAME,
-						   "mmc");
+	int device = -1;
+	const char *bcb_iface = "mmc";
+
+#if IS_ENABLED(CONFIG_FASTBOOT_FLASH_BLOCK)
+	device = CONFIG_FASTBOOT_FLASH_BLOCK_DEVICE_ID;
+	bcb_iface = CONFIG_FASTBOOT_FLASH_BLOCK_INTERFACE_NAME;
+#elif IS_ENABLED(CONFIG_FASTBOOT_FLASH_MMC)
+	device = fastboot_blk_get_devnum();
+	bcb_iface = fastboot_blk_get_ifname();
+#endif
 
 	if (device == -1)
 		return -EINVAL;

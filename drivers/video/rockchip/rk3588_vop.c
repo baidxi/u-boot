@@ -20,18 +20,24 @@
 #include <dm/device-internal.h>
 #include <dm/ofnode_graph.h>
 #include <dm/uclass-internal.h>
+#include <event.h>
 #include <fdtdec.h>
 #include <log.h>
 #include <video.h>
 #include <video_bridge.h>
 #include <asm/global_data.h>
 #include <asm/io.h>
+#include <backlight.h>
+#include <lmb.h>
 #include <linux/bitfield.h>
 #include <linux/bitops.h>
 #include <linux/iopoll.h>
 #include <linux/kernel.h>
 #include <linux/log2.h>
+#include <regmap.h>
+#include <syscon.h>
 
+#include "rk3588_edp.h"
 #include "rk3588_vop.h"
 
 DECLARE_GLOBAL_DATA_PTR;
@@ -49,10 +55,14 @@ DECLARE_GLOBAL_DATA_PTR;
 #define RK3588_VOP_CLUSTER0_AXI_YRGB_R_ID	2
 #define RK3588_VOP_CLUSTER0_AXI_UV_R_ID		3
 
-/* Values of the Cluster mixer control registers */
-#define RK3588_VOP_MIX_COLOR_NO_PRE_MUL		BIT(0)
+/*
+ * Values of the Cluster mixer control registers. The colour mode bit of
+ * the colour control registers is left at 0 (straight colour): set to 1 it
+ * pre-multiplies a colour with its pixel alpha.
+ */
 #define RK3588_VOP_MIX_BLEND_PER_PIX		1
 #define RK3588_VOP_MIX_ALPHA_NO_SATURATION	BIT(4)
+#define RK3588_VOP_MIX_FACTOR_ONE		1
 #define RK3588_VOP_MIX_FACTOR_SRC_INVERSE	3
 #define RK3588_VOP_MIX_FACTOR_SRC_GLOBAL	5
 
@@ -62,12 +72,14 @@ struct rk3588_vop_priv;
  * struct rk3588_vop_output - a VOP2 output interface
  * @ep_id: endpoint id (ROCKCHIP_VOP2_EP_*) used in the VOP2 "ports" node
  * @name: name of the interface
+ * @out_mode: format of the pixels the interface takes, RK3588_VP_OUT_MODE_*
  * @setup: route video port @vp to the interface for @pixclk and return the
  *	   DCLK rate to set, 0 if the video port cannot drive the interface
  */
 struct rk3588_vop_output {
 	u32 ep_id;
 	const char *name;
+	unsigned int out_mode;
 	unsigned long (*setup)(struct rk3588_vop_priv *vop, unsigned int vp,
 			       unsigned long pixclk);
 };
@@ -75,6 +87,7 @@ struct rk3588_vop_output {
 /**
  * struct rk3588_vop_priv - private data of the VOP2
  * @regs: VOP2 register base
+ * @vop_grf: VOP GRF, selects the transmitter of the HDMI/eDP interface
  * @aclk: AXI interface clock
  * @hclk: register interface clock
  * @pclk: APB clock
@@ -85,6 +98,7 @@ struct rk3588_vop_output {
  */
 struct rk3588_vop_priv {
 	void __iomem *regs;
+	struct regmap *vop_grf;
 	struct clk aclk;
 	struct clk hclk;
 	struct clk pclk;
@@ -202,9 +216,72 @@ static unsigned long rk3588_vop_setup_mipi(struct rk3588_vop_priv *vop,
 	return core * n;
 }
 
+/**
+ * rk3588_vop_setup_edp() - route a video port to an eDP interface
+ *
+ * An eDP interface takes one pixel per DCLK cycle:
+ *
+ *   dclk = if_pixclk = if_dclk = pixclk,  dclk_core = pixclk / 4
+ *
+ * eDP0 and eDP1 can be driven by video ports 0 to 2. The interface shares
+ * its pins with the HDMI TX of the same number: the VOP GRF selects the
+ * eDP TX as the transmitter.
+ */
+static unsigned long rk3588_vop_setup_edp(struct rk3588_vop_priv *vop,
+					  unsigned int vp, unsigned long pixclk)
+{
+	bool edp1 = vop->output->ep_id == ROCKCHIP_VOP2_EP_EDP1;
+	u32 die, div, dip, mode;
+
+	if (vp > 2 || !vop->vop_grf)
+		return 0;
+	vop->dclk_div = 4;
+
+	die = vop_read(vop, RK3588_VOP_DSP_IF_EN);
+	div = vop_read(vop, RK3588_VOP_DSP_IF_CTRL);
+	dip = vop_read(vop, RK3588_VOP_DSP_IF_POL);
+
+	/* no division: the interface pixel clock is the DCLK */
+	if (edp1) {
+		div &= ~(RK3588_VOP_IF_EDP_HDMI1_DCLK_DIV |
+			 RK3588_VOP_IF_EDP_HDMI1_PCLK_DIV);
+		die &= ~RK3588_VOP_IF_EDP_HDMI1_MUX;
+		die |= RK3588_VOP_IF_EN_EDP1 |
+		       FIELD_PREP(RK3588_VOP_IF_EDP_HDMI1_MUX, vp);
+		mode = RK3588_VOP_GRF_EDP1_MODE;
+	} else {
+		div &= ~(RK3588_VOP_IF_EDP_HDMI0_DCLK_DIV |
+			 RK3588_VOP_IF_EDP_HDMI0_PCLK_DIV);
+		die &= ~RK3588_VOP_IF_EDP_HDMI0_MUX;
+		die |= RK3588_VOP_IF_EN_EDP0 |
+		       FIELD_PREP(RK3588_VOP_IF_EDP_HDMI0_MUX, vp);
+		mode = RK3588_VOP_GRF_EDP0_MODE;
+	}
+	dip |= RK3588_VOP_IF_POL_CFG_DONE_IMD;
+
+	vop_write(vop, RK3588_VP_BASE(vp) + RK3588_VP_CLK_CTRL,
+		  FIELD_PREP(RK3588_VP_CLK_CTRL_DCLK_CORE_DIV, ilog2(4)) |
+		  FIELD_PREP(RK3588_VP_CLK_CTRL_DCLK_OUT_DIV, 0));
+	vop_write(vop, RK3588_VOP_DSP_IF_EN, die);
+	vop_write(vop, RK3588_VOP_DSP_IF_CTRL, div);
+	vop_write(vop, RK3588_VOP_DSP_IF_POL, dip);
+
+	/* the eDP TX is the transmitter of the shared pins */
+	regmap_write(vop->vop_grf, RK3588_VOP_GRF_CON2,
+		     (mode << 16) | mode);
+
+	return pixclk;
+}
+
 static const struct rk3588_vop_output rk3588_vop_outputs[] = {
-	{ ROCKCHIP_VOP2_EP_MIPI0, "MIPI DSI0", rk3588_vop_setup_mipi },
-	{ ROCKCHIP_VOP2_EP_MIPI1, "MIPI DSI1", rk3588_vop_setup_mipi },
+	{ ROCKCHIP_VOP2_EP_MIPI0, "MIPI DSI0", RK3588_VP_OUT_MODE_P888,
+	  rk3588_vop_setup_mipi },
+	{ ROCKCHIP_VOP2_EP_MIPI1, "MIPI DSI1", RK3588_VP_OUT_MODE_P888,
+	  rk3588_vop_setup_mipi },
+	{ ROCKCHIP_VOP2_EP_EDP0, "eDP0", RK3588_VP_OUT_MODE_AAAA,
+	  rk3588_vop_setup_edp },
+	{ ROCKCHIP_VOP2_EP_EDP1, "eDP1", RK3588_VP_OUT_MODE_AAAA,
+	  rk3588_vop_setup_edp },
 	{ }
 };
 
@@ -304,10 +381,14 @@ static void rk3588_vop_mode_set(struct rk3588_vop_priv *vop,
 	rk3588_vop_post_config(vop, mode);
 	vop_cfg_done(vop);
 
-	/* RGB888 output, dithered down from the 10 bit internal path */
+	/*
+	 * The eDP TX takes its pixels as 10 bit components; the MIPI DSI
+	 * controllers take 8 bit, dithered down from the 10 bit internal path.
+	 */
 	vop_write(vop, base + RK3588_VP_DSP_CTRL,
-		  FIELD_PREP(RK3588_VP_DSP_CTRL_OUT_MODE, RK3588_VP_OUT_MODE_P888) |
-		  RK3588_VP_DSP_CTRL_PRE_DITHER_DOWN_EN);
+		  FIELD_PREP(RK3588_VP_DSP_CTRL_OUT_MODE, vop->output->out_mode) |
+		  (vop->output->out_mode == RK3588_VP_OUT_MODE_P888 ?
+		   RK3588_VP_DSP_CTRL_PRE_DITHER_DOWN_EN : 0));
 }
 
 /**
@@ -371,19 +452,21 @@ static void rk3588_vop_setup_overlay(struct rk3588_vop_priv *vop)
 	vop_write(vop, RK3588_VOP_OVL_LAYER_SEL, layer_sel);
 
 	/*
-	 * A single opaque window is the bottom layer: its colour is taken
-	 * as it is over the background and its alpha is passed on to the
-	 * next mixer.
+	 * A Cluster blends a top sub-window over its bottom one. With a
+	 * single window the top one is all zero, so the bottom window is
+	 * the output: its colour goes straight through, pre-multiplied it
+	 * would be scaled with the pixel alpha, which is 0 in a U-Boot
+	 * framebuffer. Its pixel alpha is passed on to the next mixer, as
+	 * the Linux driver does.
 	 */
 	vop_write(vop, RK3588_VOP_CLUSTER0_MIX_SRC_COLOR_CTRL,
-		  RK3588_VOP_MIX_COLOR_NO_PRE_MUL |
 		  FIELD_PREP(RK3588_VOP_MIX_FACTOR_MODE, RK3588_VOP_MIX_FACTOR_SRC_GLOBAL) |
 		  RK3588_VOP_MIX_ALPHA_EN);
 	vop_write(vop, RK3588_VOP_CLUSTER0_MIX_DST_COLOR_CTRL,
-		  RK3588_VOP_MIX_COLOR_NO_PRE_MUL |
 		  FIELD_PREP(RK3588_VOP_MIX_FACTOR_MODE, RK3588_VOP_MIX_FACTOR_SRC_INVERSE) |
 		  FIELD_PREP(RK3588_VOP_MIX_GLB_ALPHA, 0xff));
-	vop_write(vop, RK3588_VOP_CLUSTER0_MIX_SRC_ALPHA_CTRL, 0);
+	vop_write(vop, RK3588_VOP_CLUSTER0_MIX_SRC_ALPHA_CTRL,
+		  FIELD_PREP(RK3588_VOP_MIX_FACTOR_MODE, RK3588_VOP_MIX_FACTOR_ONE));
 	vop_write(vop, RK3588_VOP_CLUSTER0_MIX_DST_ALPHA_CTRL,
 		  RK3588_VOP_MIX_ALPHA_NO_SATURATION |
 		  FIELD_PREP(RK3588_VOP_MIX_BLEND_MODE, RK3588_VOP_MIX_BLEND_PER_PIX) |
@@ -438,6 +521,19 @@ static void rk3588_vop_setup_window(struct rk3588_vop_priv *vop, ulong fb,
 	       win + RK3588_VOP_CLUSTER_CTRL);
 }
 
+/*
+ * Put a video port into standby.  The ports in no use are held there, also
+ * when a warm boot left them scanning out, and the port whose display did not
+ * come up is switched off again.
+ */
+static void rk3588_vop_port_off(struct rk3588_vop_priv *vop, unsigned int vp)
+{
+	vop_write(vop, RK3588_VP_BASE(vp) + RK3588_VP_DSP_CTRL,
+		  RK3588_VP_DSP_CTRL_STANDBY);
+	vop_write(vop, RK3588_VOP_REG_CFG_DONE,
+		  RK3588_VOP_CFG_DONE_EN | RK3588_VOP_CFG_DONE_VP(vp));
+}
+
 static int rk3588_vop_enable(struct rk3588_vop_priv *vop)
 {
 	u32 version = vop_read(vop, RK3588_VOP_VERSION_INFO);
@@ -477,6 +573,57 @@ static struct udevice *rk3588_vop_find_sink(ofnode node)
 }
 
 /**
+ * rk3588_vop_endpoint_enabled() - tell whether a video port endpoint is in use
+ * @endpoint: endpoint node of a video port
+ * @remotep: returns the device node the endpoint leads to
+ *
+ * The device tree switches the endpoints it does not route and the devices
+ * that are not populated off by their status.  A video port without an
+ * enabled endpoint is left alone: nothing behind it is probed, it stays off
+ * and the vop command does not list it.
+ *
+ * Return: true if the endpoint and the device behind it are enabled
+ */
+static bool rk3588_vop_endpoint_enabled(ofnode endpoint, ofnode *remotep)
+{
+	ofnode remote;
+
+	if (!ofnode_is_enabled(endpoint))
+		return false;
+
+	remote = ofnode_graph_get_remote_port_parent(endpoint);
+	if (!ofnode_valid(remote) || !ofnode_is_enabled(remote))
+		return false;
+
+	*remotep = remote;
+	return true;
+}
+
+/**
+ * rk3588_vop_has_output() - tell whether a video port leads to an enabled
+ * device
+ * @node: device tree node of the controller
+ * Return: true if at least one endpoint is in use
+ */
+static bool rk3588_vop_has_output(ofnode node)
+{
+	ofnode port, endpoint, remote;
+	unsigned int vp;
+
+	for (vp = 0; vp < RK3588_VOP_NUM_VPS; vp++) {
+		port = ofnode_graph_get_port_by_id(node, vp);
+		if (!ofnode_valid(port))
+			continue;
+
+		ofnode_for_each_subnode(endpoint, port)
+			if (rk3588_vop_endpoint_enabled(endpoint, &remote))
+				return true;
+	}
+
+	return false;
+}
+
+/**
  * rk3588_vop_find_port() - find the first video port with an output
  *
  * Walks the "ports" node of the VOP2 for an endpoint whose remote endpoint
@@ -506,11 +653,11 @@ static int rk3588_vop_find_port(struct udevice *dev, struct udevice **sinkp,
 			continue;
 
 		ofnode_for_each_subnode(endpoint, port) {
+			if (!rk3588_vop_endpoint_enabled(endpoint, &remote))
+				continue;
+
 			ret = ofnode_read_u32(endpoint, "reg", &ep_id);
 			if (ret)
-				continue;
-			remote = ofnode_graph_get_remote_port_parent(endpoint);
-			if (!ofnode_valid(remote))
 				continue;
 
 			output = rk3588_vop_find_output(ep_id);
@@ -552,6 +699,26 @@ static int rk3588_vop_get_clocks(struct udevice *dev, struct rk3588_vop_priv *pr
 	return log_ret(clk_get_by_name(dev, name, &priv->dclk));
 }
 
+/*
+ * Open the clock gates of the VOP. The RK3588 clock driver only knows the
+ * gates of some clocks; for the others they are left as they are out of
+ * reset, which is open.
+ */
+static int rk3588_vop_enable_clocks(struct rk3588_vop_priv *priv)
+{
+	struct clk *clks[] = { &priv->aclk, &priv->hclk, &priv->pclk, &priv->dclk };
+	unsigned int i;
+	int ret;
+
+	for (i = 0; i < ARRAY_SIZE(clks); i++) {
+		ret = clk_enable(clks[i]);
+		if (ret < 0 && ret != -ENOSYS)
+			return log_ret(ret);
+	}
+
+	return 0;
+}
+
 /* Read the display timing from the bridge or display device */
 static int rk3588_vop_read_timing(struct udevice *sink,
 				  struct display_timing *timing)
@@ -581,21 +748,39 @@ static int rk3588_vop_probe(struct udevice *dev)
 	struct rk3588_vop_mode mode;
 	struct udevice *sink;
 	unsigned long dclk, pixclk, diff;
+	unsigned int i;
 	int ret;
 
 	/* Framebuffer memory is reserved before relocation, wait for it */
 	if (!(gd->flags & GD_FLG_RELOC))
 		return 0;
 
+	/*
+	 * A frame buffer in reserved memory is unknown to the memory
+	 * allocator of U-Boot: keep the kernel, its device tree and the
+	 * ramdisk away from the image the panel shows.
+	 */
+	if (IS_ENABLED(CONFIG_LMB) && plat->base) {
+		phys_addr_t base = plat->base;
+		int lret = lmb_alloc_mem(LMB_MEM_ALLOC_ADDR, 0, &base, plat->size,
+					 LMB_NONE);
+
+		if (lret && lret != -EEXIST)
+			dev_warn(dev, "frame buffer at %pa not reserved: %d\n",
+				 &base, lret);
+	}
+
 	ret = rk3588_vop_find_port(dev, &sink, &priv->vp, &priv->output);
 	if (ret) {
-		dev_info(dev, "no output connected\n");
+		dev_err(dev, "no display with a driver connected\n");
 		return ret;
 	}
 
 	ret = device_probe(sink);
-	if (ret)
-		return log_ret(ret);
+	if (ret) {
+		dev_err(dev, "%s does not come up (err=%d)\n", sink->name, ret);
+		return ret;
+	}
 
 	ret = rk3588_vop_read_timing(sink, &timing);
 	if (ret) {
@@ -617,12 +802,34 @@ static int rk3588_vop_probe(struct udevice *dev)
 	}
 
 	ret = rk3588_vop_get_clocks(dev, priv);
+	if (ret) {
+		dev_err(dev, "cannot get the clocks (err=%d)\n", ret);
+		return ret;
+	}
+
+	/*
+	 * The device tree may choose the parent of the pixel clock, e.g. V0PLL
+	 * for an exact rate.
+	 */
+	clk_set_defaults(dev, CLK_DEFAULTS_POST);
+
+	ret = rk3588_vop_enable_clocks(priv);
 	if (ret)
 		return log_ret(ret);
+
+	/* the HDMI/eDP interface needs the VOP GRF for its transmitter select */
+	priv->vop_grf = syscon_regmap_lookup_by_phandle(dev, "rockchip,vop-grf");
+	if (IS_ERR(priv->vop_grf))
+		priv->vop_grf = NULL;
 
 	ret = rk3588_vop_enable(priv);
 	if (ret)
 		return ret;
+
+	/* only the video port in use runs */
+	for (i = 0; i < RK3588_VOP_NUM_VPS; i++)
+		if (i != priv->vp)
+			rk3588_vop_port_off(priv, i);
 
 	dclk = priv->output->setup(priv, priv->vp, timing.pixelclock.typ);
 	if (!dclk) {
@@ -652,17 +859,31 @@ static int rk3588_vop_probe(struct udevice *dev)
 	vop_cfg_done(priv);
 
 	ret = rk3588_vop_enable_sink(sink, &timing);
-	if (ret)
-		return log_ret(ret);
+	if (ret) {
+		dev_err(dev, "cannot start %s (err=%d)\n", sink->name, ret);
+		rk3588_vop_port_off(priv, priv->vp);
+		return ret;
+	}
+
+	/*
+	 * A bridge turns on the panel behind it, at the brightness of the
+	 * device tree.
+	 */
+	if (device_get_uclass_id(sink) == UCLASS_VIDEO_BRIDGE) {
+		ret = video_bridge_set_backlight(sink, BACKLIGHT_DEFAULT);
+		if (ret && ret != -ENOSYS)
+			dev_err(dev, "the backlight of %s stays off (err=%d)\n",
+				sink->name, ret);
+	}
 
 	uc_priv->xsize = mode.hdisplay;
 	uc_priv->ysize = mode.vdisplay;
 	uc_priv->bpix = VIDEO_BPP32;
 	video_set_flush_dcache(dev, 1);
 
-	dev_info(dev, "video port %u drives %s, %ux%u, framebuffer at %lx\n",
-		 priv->vp, priv->output->name, mode.hdisplay, mode.vdisplay,
-		 plat->base);
+	printf("Display: video port %u drives %s, %ux%u, framebuffer at %lx\n",
+	       priv->vp, priv->output->name, mode.hdisplay, mode.vdisplay,
+	       plat->base);
 
 	return 0;
 }
@@ -678,13 +899,43 @@ static int rk3588_vop_of_to_plat(struct udevice *dev)
 	return 0;
 }
 
+/*
+ * Place the frame buffer where the device tree wants it.  With
+ * "rockchip,boot-framebuffer" (a reserved memory region, reserved in the
+ * device tree of the kernel as well) the frame buffer goes there: the image
+ * U-Boot leaves on the panel is then scanned out of that region by the
+ * kernel, which keeps it on screen until its first modeset, instead of the
+ * kernel allocating over the frame buffer as soon as it has its own memory
+ * manager.  Without the property the video uclass reserves the frame buffer
+ * from the memory of U-Boot.
+ */
 static int rk3588_vop_bind(struct udevice *dev)
 {
 	struct video_uc_plat *plat = dev_get_uclass_plat(dev);
+	ofnode fb;
+	fdt_size_t size;
+	fdt_addr_t addr;
 
 	plat->size = VNBYTES(VIDEO_BPP32) * CONFIG_VIDEO_ROCKCHIP_MAX_XRES *
 		     CONFIG_VIDEO_ROCKCHIP_MAX_YRES;
 
+	fb = ofnode_parse_phandle(dev_ofnode(dev), "rockchip,boot-framebuffer", 0);
+	if (!ofnode_valid(fb))
+		return 0;
+
+	addr = ofnode_get_addr_size_index_notrans(fb, 0, &size);
+	if (addr == FDT_ADDR_T_NONE) {
+		dev_err(dev, "rockchip,boot-framebuffer has no address\n");
+		return -EINVAL;
+	}
+	if (size < plat->size) {
+		dev_err(dev, "rockchip,boot-framebuffer is too small (%llx < %x)\n",
+			(unsigned long long)size, plat->size);
+		return -EINVAL;
+	}
+
+	plat->base = addr;
+	plat->size = size;
 	return 0;
 }
 
@@ -707,16 +958,45 @@ U_BOOT_DRIVER(rk3588_vop) = {
 	.priv_auto	= sizeof(struct rk3588_vop_priv),
 };
 
+/*
+ * U-Boot probes a video device only when its console is asked for, i.e. when
+ * "vidconsole" is in stdout.  The panel behind the VOP2 has to be powered
+ * and driven at boot whatever the console is, so the VOP2 is probed once
+ * U-Boot itself is up.  The errors of the probe are printed by the probe.
+ */
+static int rk3588_vop_probe_at_boot(void)
+{
+	struct udevice *dev;
+
+	for (uclass_find_first_device(UCLASS_VIDEO, &dev);
+	     dev;
+	     uclass_find_next_device(&dev)) {
+		if (dev->driver != DM_DRIVER_GET(rk3588_vop))
+			continue;
+
+		/* a controller without a video port in use stays off */
+		if (rk3588_vop_has_output(dev_ofnode(dev)))
+			device_probe(dev);
+	}
+
+	return 0;
+}
+
+EVENT_SPY_SIMPLE(EVT_LAST_STAGE_INIT, rk3588_vop_probe_at_boot);
+
 #if IS_ENABLED(CONFIG_CMD_VOP)
 #include <command.h>
 #include <display_options.h>
-#include <regmap.h>
-#include <syscon.h>
 #include <asm/arch-rockchip/cru_rk3588.h>
 
-/* PMU power gating register holding the PD_VOP power status */
-#define RK3588_PMU_PD_VOP_STATUS	0x100
+/*
+ * PMU repair status register: a set bit means the domain is powered, as the
+ * Linux power domain driver reads it
+ */
+#define RK3588_PMU_PD_REPAIR_STATUS	0x290
 #define RK3588_PMU_PD_VOP_ON		BIT(16)
+#define RK3588_PMU_PD_VO0_ON		BIT(17)
+#define RK3588_PMU_PD_VO1_ON		BIT(18)
 
 static const char *const rk3588_vop_ep_names[] = {
 	[ROCKCHIP_VOP2_EP_RGB0] = "RGB",
@@ -779,16 +1059,21 @@ static void rk3588_vop_print_power_domain(struct udevice *dev)
 
 	map = syscon_regmap_lookup_by_phandle(dev, "rockchip,pmu");
 	if (IS_ERR(map)) {
-		printf("power domain: unknown\n");
+		printf("power domains: unknown\n");
 		return;
 	}
 
-	ret = regmap_read(map, RK3588_PMU_PD_VOP_STATUS, &val);
-	if (ret)
-		printf("power domain: error %d\n", ret);
-	else
-		printf("power domain: %s\n",
-		       val & RK3588_PMU_PD_VOP_ON ? "on" : "off");
+	/* VOP holds the video ports and the DSI hosts, VO1 the eDP and HDMI ones */
+	ret = regmap_read(map, RK3588_PMU_PD_REPAIR_STATUS, &val);
+	if (ret) {
+		printf("power domains: error %d\n", ret);
+		return;
+	}
+
+	printf("power domains: VOP %s, VO0 %s, VO1 %s\n",
+	       val & RK3588_PMU_PD_VOP_ON ? "on" : "off",
+	       val & RK3588_PMU_PD_VO0_ON ? "on" : "off",
+	       val & RK3588_PMU_PD_VO1_ON ? "on" : "off");
 }
 
 static void rk3588_vop_dump_regs(void __iomem *base, u32 offset, u32 size)
@@ -807,6 +1092,7 @@ static int do_vop(struct cmd_tbl *cmdtp, int flag, int argc,
 	void __iomem *regs;
 	ofnode port, endpoint, remote;
 	const char *group;
+	bool listed;
 	unsigned int vp, i;
 	u32 ep_id, val;
 
@@ -815,8 +1101,18 @@ static int do_vop(struct cmd_tbl *cmdtp, int flag, int argc,
 		printf("no RK3588 VOP2 device\n");
 		return CMD_RET_FAILURE;
 	}
-	priv = dev_get_priv(dev);
-	regs = priv->regs;
+
+	/*
+	 * The registers come from the device tree, so they are at hand even
+	 * when the VOP2 is not probed.
+	 */
+	regs = dev_read_addr_ptr(dev);
+	priv = device_active(dev) ? dev_get_priv(dev) : NULL;
+
+	if (!regs) {
+		printf("%s: no registers\n", dev->name);
+		return CMD_RET_FAILURE;
+	}
 
 	if (argc >= 2 && !strcmp(argv[1], "regs")) {
 		group = argc >= 3 ? argv[2] : NULL;
@@ -843,8 +1139,7 @@ static int do_vop(struct cmd_tbl *cmdtp, int flag, int argc,
 		return CMD_RET_SUCCESS;
 	}
 
-	printf("%s: %s\n", dev->name,
-	       device_active(dev) ? "active" : "not active");
+	printf("%s: %s\n", dev->name, priv ? "active" : "not probed");
 
 	val = readl(regs + RK3588_VOP_VERSION_INFO);
 	printf("version: 0x%08x (%s)\n", val,
@@ -862,14 +1157,19 @@ static int do_vop(struct cmd_tbl *cmdtp, int flag, int argc,
 
 	/* clock gates are active high, a set bit means the clock is off */
 	val = readl((void __iomem *)(CRU_BASE + RK3588_CLKGATE_CON(52)));
-	printf("gates: hclk_vop %s, aclk_vop %s, dclk_vop0_src %s, dclk_vop1_src %s, dclk_vop2_src %s\n",
+	printf("gates: hclk_vop %s, aclk_vop %s, dclk_vop0_src %s, dclk_vop1_src %s, dclk_vop2_src %s, dclk_vop0 %s\n",
 	       val & BIT(8) ? "off" : "on", val & BIT(9) ? "off" : "on",
 	       val & BIT(10) ? "off" : "on", val & BIT(11) ? "off" : "on",
-	       val & BIT(12) ? "off" : "on");
+	       val & BIT(12) ? "off" : "on", val & BIT(13) ? "off" : "on");
 	val = readl((void __iomem *)(CRU_BASE + RK3588_CLKGATE_CON(53)));
-	printf("       dclk_vop0 %s, dclk_vop1 %s, dclk_vop2 %s, dclk_vop3 %s\n",
+	printf("       dclk_vop1 %s, dclk_vop2 %s, dclk_vop3 %s\n",
 	       val & BIT(0) ? "off" : "on", val & BIT(1) ? "off" : "on",
-	       val & BIT(2) ? "off" : "on", val & BIT(3) ? "off" : "on");
+	       val & BIT(2) ? "off" : "on");
+	val = readl((void __iomem *)(CRU_BASE + RK3588_CLKGATE_CON(62)));
+	printf("       pclk_edp0 %s, clk_edp0_24m %s",
+	       val & BIT(0) ? "off" : "on", val & BIT(1) ? "off" : "on");
+	val = readl((void __iomem *)(CRU_BASE + RK3588_CLKGATE_CON(72)));
+	printf(", pclk_hdptx0 %s\n", val & BIT(5) ? "off" : "on");
 	rk3588_vop_print_power_domain(dev);
 
 	for (vp = 0; vp < RK3588_VOP_NUM_VPS; vp++) {
@@ -877,17 +1177,18 @@ static int do_vop(struct cmd_tbl *cmdtp, int flag, int argc,
 		if (!ofnode_valid(port))
 			continue;
 
-		printf("video port %u:\n", vp);
+		listed = false;
 		ofnode_for_each_subnode(endpoint, port) {
+			if (!rk3588_vop_endpoint_enabled(endpoint, &remote))
+				continue;
+
+			if (!listed) {
+				printf("video port %u:\n", vp);
+				listed = true;
+			}
+
 			if (ofnode_read_u32(endpoint, "reg", &ep_id))
 				ep_id = 0;
-
-			remote = ofnode_graph_get_remote_port_parent(endpoint);
-			if (!ofnode_valid(remote)) {
-				printf("  endpoint %u: no remote endpoint\n",
-				       ep_id);
-				continue;
-			}
 
 			output = rk3588_vop_find_output(ep_id);
 			sink = rk3588_vop_find_sink(remote);
@@ -895,14 +1196,36 @@ static int do_vop(struct cmd_tbl *cmdtp, int flag, int argc,
 			       rk3588_vop_ep_name(ep_id),
 			       ofnode_get_name(remote),
 			       output ? output->name : "unsupported output");
-			printf("    device: %s\n",
-			       sink ? sink->name : "none, no driver bound");
+			if (sink)
+				printf("    device: %s (%s)\n", sink->name,
+				       device_active(sink) ? "probed" : "bound, not probed");
+			else
+				printf("    device: none, no driver bound\n");
+
+			/* a video port in use stays listed, also when it failed */
+			printf("    state: %s\n",
+			       !priv ? "the display did not come up, see the errors above" :
+			       priv->vp == vp ? "driven by the video port" : "left off");
+			if (priv && priv->vp == vp) {
+				val = readl(regs + RK3588_VP_BASE(vp) +
+					    RK3588_VP_DSP_CTRL);
+				printf("    dsp ctrl: 0x%08x (%s)\n", val,
+				       (val & RK3588_VP_DSP_CTRL_OUT_MODE) ==
+				       RK3588_VP_OUT_MODE_AAAA ?
+				       "10 bit components" : "8 bit components");
+			}
+
+			if (sink && CONFIG_IS_ENABLED(CMD_VOP) &&
+			    sink->driver == DM_DRIVER_GET(rk3588_edp))
+				rk3588_edp_dump(sink);
 		}
 	}
 
-	if (device_active(dev))
+	if (priv)
 		printf("active: video port %u drives %s\n", priv->vp,
 		       priv->output->name);
+	else
+		printf("not probed: the display was not brought up, see the errors above\n");
 
 	return CMD_RET_SUCCESS;
 }
@@ -911,5 +1234,6 @@ U_BOOT_CMD(vop, 3, 1, do_vop,
 	   "Rockchip RK3588 VOP2 information",
 	   "info\n"
 	   "vop regs [sys|ovl|vp|win]\n"
-	   "	   show the outputs wired in the device tree or dump registers");
+	   "	   show the outputs wired in the device tree, with the registers of\n"
+	   "	   the eDP controller behind them, or dump VOP2 registers");
 #endif /* CONFIG_CMD_VOP */

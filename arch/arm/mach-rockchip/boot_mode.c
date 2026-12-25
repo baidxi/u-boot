@@ -106,7 +106,7 @@ int setup_boot_mode(void)
 	case BOOT_LOADER: {
 		char preboot[64];
 
-		debug("%s: enter rockusb loader mode!\n", __func__);
+		printf("Mode:  Loader\n");
 		if (IS_ENABLED(CONFIG_MMC)) {
 			/*
 			 * Flash the device we booted from, not a fixed mmc0:

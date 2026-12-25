@@ -44,6 +44,7 @@ struct f_fastboot {
 	/* IN/OUT EP's and corresponding requests */
 	struct usb_ep *in_ep, *out_ep;
 	struct usb_request *in_req, *out_req;
+	bool in_req_busy;
 };
 
 static char fb_ext_prop_name[] = "DeviceInterfaceGUID";
@@ -198,6 +199,10 @@ static void rx_handler_command(struct usb_ep *ep, struct usb_request *req);
 static void fastboot_complete(struct usb_ep *ep, struct usb_request *req)
 {
 	int status = req->status;
+
+	if (fastboot_func)
+		fastboot_func->in_req_busy = false;
+
 	if (!status)
 		return;
 	printf("status: %d ep '%s' trans: %d\n", status, ep->name, req->actual);
@@ -279,6 +284,8 @@ static void fastboot_disable(struct usb_function *f)
 {
 	struct f_fastboot *f_fb = func_to_fastboot(f);
 
+	f_fb->in_req_busy = false;
+
 	usb_ep_disable(f_fb->out_ep);
 	usb_ep_disable(f_fb->in_ep);
 
@@ -354,6 +361,7 @@ static int fastboot_set_alt(struct usb_function *f,
 		goto err;
 	}
 	f_fb->in_req->complete = fastboot_complete;
+	f_fb->in_req_busy = false;
 
 	ret = usb_ep_queue(f_fb->out_ep, f_fb->out_req, 0);
 	if (ret)
@@ -406,11 +414,23 @@ static int fastboot_tx_write(const char *buffer, unsigned int buffer_size)
 	memcpy(in_req->buf, buffer, buffer_size);
 	in_req->length = buffer_size;
 
-	usb_ep_dequeue(fastboot_func->in_ep, in_req);
+	/*
+	 * Only cancel a request that is still queued; once it has completed
+	 * the gadget layer has already given it back and calling
+	 * usb_ep_dequeue() on it makes controller drivers (e.g. DWC3) log a
+	 * "request was not queued" error.
+	 */
+	if (fastboot_func->in_req_busy) {
+		usb_ep_dequeue(fastboot_func->in_ep, in_req);
+		fastboot_func->in_req_busy = false;
+	}
 
 	ret = usb_ep_queue(fastboot_func->in_ep, in_req, 0);
 	if (ret)
 		printf("Error %d on queue\n", ret);
+	else
+		fastboot_func->in_req_busy = true;
+
 	return 0;
 }
 
@@ -421,6 +441,9 @@ static int fastboot_tx_write_str(const char *buffer)
 
 static void compl_do_reset(struct usb_ep *ep, struct usb_request *req)
 {
+	if (fastboot_func)
+		fastboot_func->in_req_busy = false;
+
 	g_dnl_unregister();
 	do_reset(NULL, 0, 0, NULL);
 }
@@ -487,11 +510,15 @@ static void rx_handler_dl_image(struct usb_ep *ep, struct usb_request *req)
 
 static void do_exit_on_complete(struct usb_ep *ep, struct usb_request *req)
 {
+	if (fastboot_func)
+		fastboot_func->in_req_busy = false;
 	g_dnl_trigger_detach();
 }
 
 static void do_bootm_on_complete(struct usb_ep *ep, struct usb_request *req)
 {
+	if (fastboot_func)
+		fastboot_func->in_req_busy = false;
 	fastboot_boot();
 	do_exit_on_complete(ep, req);
 }
@@ -500,6 +527,9 @@ static int multiresponse_cmd = -1;
 static void multiresponse_on_complete(struct usb_ep *ep, struct usb_request *req)
 {
 	char response[FASTBOOT_RESPONSE_LEN] = {0};
+
+	if (fastboot_func)
+		fastboot_func->in_req_busy = false;
 
 	if (multiresponse_cmd == -1)
 		return;
@@ -517,6 +547,9 @@ static void multiresponse_on_complete(struct usb_ep *ep, struct usb_request *req
 
 static void do_acmd_complete(struct usb_ep *ep, struct usb_request *req)
 {
+	if (fastboot_func)
+		fastboot_func->in_req_busy = false;
+
 	/* When usb dequeue complete will be called
 	 *  Need status value before call run_command.
 	 * otherwise, host can't get last message.

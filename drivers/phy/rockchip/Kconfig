@@ -63,4 +63,13 @@ config PHY_ROCKCHIP_TYPEC
 	help
 	  Enable this to support the Rockchip USB TYPEC PHY.
 
+config PHY_ROCKCHIP_SAMSUNG_HDPTX
+	bool "Rockchip SAMSUNG HDMI/eDP Combo PHY Driver"
+	depends on ARCH_ROCKCHIP
+	select PHY
+	help
+	  Enable this to support the Rockchip HDMI/eDP combo PHY with
+	  Samsung IP block, in DisplayPort mode. The RK3588 eDP TX
+	  controller uses it to drive an eDP panel.
+
 endmenu

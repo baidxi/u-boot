@@ -21,6 +21,52 @@
 
 #define BOOT_PARTITION_NAME "boot"
 
+/* Block device chosen at runtime, -1 to use CONFIG_FASTBOOT_FLASH_MMC_DEV */
+static char fastboot_sel_ifname[16] = "mmc";
+static int fastboot_sel_dev = -1;
+
+int fastboot_blk_set_dev(const char *ifname, int devnum)
+{
+	if (!ifname || !ifname[0] || strlen(ifname) >= sizeof(fastboot_sel_ifname))
+		return -EINVAL;
+
+	strlcpy(fastboot_sel_ifname, ifname, sizeof(fastboot_sel_ifname));
+	fastboot_sel_dev = devnum;
+
+	return 0;
+}
+
+const char *fastboot_blk_get_ifname(void)
+{
+	return fastboot_sel_ifname;
+}
+
+int fastboot_blk_get_devnum(void)
+{
+	if (fastboot_sel_dev >= 0)
+		return fastboot_sel_dev;
+
+	return CONFIG_FASTBOOT_FLASH_MMC_DEV;
+}
+
+int fastboot_mmc_set_dev(int devnum)
+{
+	return fastboot_blk_set_dev("mmc", devnum);
+}
+
+int fastboot_mmc_get_dev(void)
+{
+	if (strcmp(fastboot_sel_ifname, "mmc"))
+		return -ENODEV;
+
+	return fastboot_blk_get_devnum();
+}
+
+static struct blk_desc *fastboot_get_dev_desc(void)
+{
+	return blk_get_dev(fastboot_sel_ifname, fastboot_blk_get_devnum());
+}
+
 static int raw_part_get_info_by_name(struct blk_desc *dev_desc,
 				     const char *name,
 				     struct disk_partition *info)
@@ -74,8 +120,8 @@ static int do_get_part_info(struct blk_desc **dev_desc, const char *name,
 {
 	int ret;
 
-	/* First try partition names on the default device */
-	*dev_desc = blk_get_dev("mmc", CONFIG_FASTBOOT_FLASH_MMC_DEV);
+	/* First try partition names on the selected device */
+	*dev_desc = fastboot_get_dev_desc();
 	if (*dev_desc) {
 		ret = part_get_info_by_name(*dev_desc, name, info);
 		if (ret >= 0)
@@ -88,8 +134,8 @@ static int do_get_part_info(struct blk_desc **dev_desc, const char *name,
 	}
 
 	/* Then try dev.hwpart:part */
-	ret = part_get_info_by_dev_and_name_or_num("mmc", name, dev_desc,
-						   info, true);
+	ret = part_get_info_by_dev_and_name_or_num(fastboot_sel_ifname, name,
+						   dev_desc, info, true);
 	return ret;
 }
 
@@ -343,14 +389,14 @@ int fastboot_mmc_get_part_info(const char *part_name,
 	return ret;
 }
 
-static struct blk_desc *fastboot_mmc_get_dev(char *response)
+static struct blk_desc *fastboot_get_dev_blk(char *response)
 {
-	struct blk_desc *ret = blk_get_dev("mmc",
-					   CONFIG_FASTBOOT_FLASH_MMC_DEV);
+	struct blk_desc *ret = fastboot_get_dev_desc();
 
 	if (!ret || ret->type == DEV_TYPE_UNKNOWN) {
-		pr_err("invalid mmc device\n");
-		fastboot_fail("invalid mmc device", response);
+		pr_err("invalid block device %s%d\n", fastboot_sel_ifname,
+		       fastboot_blk_get_devnum());
+		fastboot_fail("invalid block device", response);
 		return NULL;
 	}
 	return ret;
@@ -372,14 +418,14 @@ void fastboot_mmc_flash_write(const char *cmd, void *download_buffer,
 
 #ifdef CONFIG_FASTBOOT_MMC_BOOT_SUPPORT
 	if (strcmp(cmd, CONFIG_FASTBOOT_MMC_BOOT1_NAME) == 0) {
-		dev_desc = fastboot_mmc_get_dev(response);
+		dev_desc = fastboot_get_dev_blk(response);
 		if (dev_desc)
 			fb_mmc_boot_ops(dev_desc, download_buffer, 1,
 					download_bytes, response);
 		return;
 	}
 	if (strcmp(cmd, CONFIG_FASTBOOT_MMC_BOOT2_NAME) == 0) {
-		dev_desc = fastboot_mmc_get_dev(response);
+		dev_desc = fastboot_get_dev_blk(response);
 		if (dev_desc)
 			fb_mmc_boot_ops(dev_desc, download_buffer, 2,
 					download_bytes, response);
@@ -389,7 +435,7 @@ void fastboot_mmc_flash_write(const char *cmd, void *download_buffer,
 
 #if CONFIG_IS_ENABLED(EFI_PARTITION)
 	if (strcmp(cmd, CONFIG_FASTBOOT_GPT_NAME) == 0) {
-		dev_desc = fastboot_mmc_get_dev(response);
+		dev_desc = fastboot_get_dev_blk(response);
 		if (!dev_desc)
 			return;
 
@@ -416,7 +462,7 @@ void fastboot_mmc_flash_write(const char *cmd, void *download_buffer,
 
 #if CONFIG_IS_ENABLED(DOS_PARTITION)
 	if (strcmp(cmd, CONFIG_FASTBOOT_MBR_NAME) == 0) {
-		dev_desc = fastboot_mmc_get_dev(response);
+		dev_desc = fastboot_get_dev_blk(response);
 		if (!dev_desc)
 			return;
 
@@ -442,7 +488,7 @@ void fastboot_mmc_flash_write(const char *cmd, void *download_buffer,
 
 #ifdef CONFIG_ANDROID_BOOT_IMAGE
 	if (strncasecmp(cmd, "zimage", 6) == 0) {
-		dev_desc = fastboot_mmc_get_dev(response);
+		dev_desc = fastboot_get_dev_blk(response);
 		if (dev_desc)
 			fb_mmc_update_zimage(dev_desc, download_buffer,
 					     download_bytes, response);
@@ -452,7 +498,7 @@ void fastboot_mmc_flash_write(const char *cmd, void *download_buffer,
 
 #if IS_ENABLED(CONFIG_FASTBOOT_MMC_USER_SUPPORT)
 	if (strcmp(cmd, CONFIG_FASTBOOT_MMC_USER_NAME) == 0) {
-		dev_desc = fastboot_mmc_get_dev(response);
+		dev_desc = fastboot_get_dev_blk(response);
 		if (!dev_desc)
 			return;
 
@@ -485,19 +531,23 @@ void fastboot_mmc_erase(const char *cmd, char *response)
 {
 	struct blk_desc *dev_desc;
 	struct disk_partition info;
-	struct mmc *mmc = find_mmc_device(CONFIG_FASTBOOT_FLASH_MMC_DEV);
+	struct mmc *mmc = NULL;
+	unsigned int align = 1;
+
+	if (!strcmp(fastboot_sel_ifname, "mmc"))
+		mmc = find_mmc_device(fastboot_blk_get_devnum());
 
 #ifdef CONFIG_FASTBOOT_MMC_BOOT_SUPPORT
 	if (strcmp(cmd, CONFIG_FASTBOOT_MMC_BOOT1_NAME) == 0) {
 		/* erase EMMC boot1 */
-		dev_desc = fastboot_mmc_get_dev(response);
+		dev_desc = fastboot_get_dev_blk(response);
 		if (dev_desc)
 			fb_mmc_boot_ops(dev_desc, NULL, 1, 0, response);
 		return;
 	}
 	if (strcmp(cmd, CONFIG_FASTBOOT_MMC_BOOT2_NAME) == 0) {
 		/* erase EMMC boot2 */
-		dev_desc = fastboot_mmc_get_dev(response);
+		dev_desc = fastboot_get_dev_blk(response);
 		if (dev_desc)
 			fb_mmc_boot_ops(dev_desc, NULL, 2, 0, response);
 		return;
@@ -507,7 +557,7 @@ void fastboot_mmc_erase(const char *cmd, char *response)
 #ifdef CONFIG_FASTBOOT_MMC_USER_SUPPORT
 	if (strcmp(cmd, CONFIG_FASTBOOT_MMC_USER_NAME) == 0) {
 		/* erase EMMC userdata */
-		dev_desc = fastboot_mmc_get_dev(response);
+		dev_desc = fastboot_get_dev_blk(response);
 		if (!dev_desc)
 			return;
 
@@ -520,5 +570,7 @@ void fastboot_mmc_erase(const char *cmd, char *response)
 		return;
 
 	/* Align blocks to erase group size to avoid erasing other partitions */
-	fastboot_block_raw_erase(dev_desc, &info, cmd, mmc->erase_grp_size, response);
+	if (mmc)
+		align = mmc->erase_grp_size;
+	fastboot_block_raw_erase(dev_desc, &info, cmd, align, response);
 }
