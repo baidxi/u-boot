@@ -117,6 +117,9 @@ void reset_cpu(void)
 	sysreset_walk_halt(SYSRESET_WARM);
 }
 
+#include <asm/io.h>
+#include <asm/arch-rockchip/boot_mode.h>
+
 #if IS_ENABLED(CONFIG_SYSRESET_CMD_RESET)
 int do_reset(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 {
@@ -127,6 +130,9 @@ int do_reset(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 
 	if (argc == 2 && argv[1][0] == '-' && argv[1][1] == 'w') {
 		reset_type = SYSRESET_WARM;
+	} else if (argc == 2 && strcmp(argv[1], "loader") == 0) {
+		printf("reset to loader\n");
+		writel(BOOT_LOADER, CONFIG_ROCKCHIP_BOOT_MODE_REG);
 	}
 
 	printf("resetting ...\n");
