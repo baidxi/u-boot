@@ -5,11 +5,9 @@
 
 #include <console.h>
 #include <log.h>
-#include <asm/global_data.h>
+#include <vsprintf.h>
 #include <test/log.h>
 #include <test/ut.h>
-
-DECLARE_GLOBAL_DATA_PTR;
 
 /* Test invalid options */
 static int log_test_filter_invalid(struct unit_test_state *uts)
@@ -39,7 +37,6 @@ static int log_test_filter(struct unit_test_state *uts)
 
 #define create_filter(args, filter_num) do {\
 	ut_assertok(run_command("log filter-add -p " args, 0)); \
-	ut_assert_skipline(); \
 	ut_assertok(strict_strtoul(uts->actual_str, 10, &(filter_num))); \
 	ut_assert_console_end(); \
 } while (0)
