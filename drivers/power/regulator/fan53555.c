@@ -60,6 +60,8 @@ static const struct {
 	{ FAN53555_VENDOR_SILERGY,   0x8, 0x0, false, 712500, 12500 },
 	/* SYL83X */
 	{ FAN53555_VENDOR_SILERGY,   0x9, 0x0, false, 712500, 12500 },
+	/* TCS452x */
+	{ FAN53555_VENDOR_TCS,      0xc, 0xf, true, 600000, 6250},
 };
 
 /* I2C-accessible byte-sized registers */
@@ -75,6 +77,11 @@ enum {
 	FAN53555_ID2,
 	/* Monitor register */
 	FAN53555_MONITOR,
+
+	TCS452X_VSEL1 = 0x10,
+	TCS452X_VSEL0 = 0x11,
+	TCS452X_TIME = 0x13,
+	TCS452X_COMMAND = 0x14
 };
 
 struct fan53555_plat {
@@ -124,6 +131,10 @@ static int fan53555_regulator_of_to_plat(struct udevice *dev)
 	case FAN53555_VSEL1:
 		plat->sleep_reg = FAN53555_VSEL1;
 		plat->vol_reg = FAN53555_VSEL0;
+		break;
+	case FAN53555_VENDOR_TCS:
+		plat->sleep_reg = TCS452X_VSEL1;
+		plat->vol_reg = TCS452X_VSEL0;
 		break;
 	default:
 		pr_err("%s: invalid vsel id %d\n", dev->name, sleep_vsel);

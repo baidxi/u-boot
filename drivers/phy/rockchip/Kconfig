@@ -72,4 +72,13 @@ config PHY_ROCKCHIP_SAMSUNG_HDPTX
 	  Samsung IP block, in DisplayPort mode. The RK3588 eDP TX
 	  controller uses it to drive an eDP panel.
 
+config PHY_ROCKCHIP_NANENG_EDP
+	bool "Rockchip NanoEng eDP TX PHY Driver"
+	depends on ARCH_ROCKCHIP
+	select PHY
+	help
+	  Enable this to support the Rockchip eDP TX PHY with NanoEng IP block,
+	  configured through its GRF. The RK3568 eDP TX controller uses it to
+	  drive an eDP panel.
+
 endmenu

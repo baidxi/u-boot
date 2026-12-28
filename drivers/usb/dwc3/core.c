@@ -69,6 +69,36 @@ static int dwc3_core_soft_reset(struct dwc3 *dwc)
 	if (dwc->dr_mode == USB_DR_MODE_HOST)
 		return 0;
 
+	if (dwc->rk356x) {
+		reg = dwc3_readl(dwc->regs, DWC3_GCTL);
+		reg |= DWC3_GCTL_CORESOFTRESET;
+		dwc3_writel(dwc->regs, DWC3_GCTL, reg);
+
+		reg = dwc3_readl(dwc->regs, DWC3_GUSB3PIPECTL(0));
+		reg |= DWC3_GUSB3PIPECTL_PHYSOFTRST;
+		dwc3_writel(dwc->regs, DWC3_GUSB3PIPECTL(0), reg);
+
+		reg = dwc3_readl(dwc->regs, DWC3_GUSB2PHYCFG(0));
+		reg |= DWC3_GUSB2PHYCFG_PHYSOFTRST;
+		dwc3_writel(dwc->regs, DWC3_GUSB2PHYCFG(0), reg);
+
+		mdelay(100);
+
+		reg = dwc3_readl(dwc->regs, DWC3_GUSB3PIPECTL(0));
+		reg &= ~DWC3_GUSB3PIPECTL_PHYSOFTRST;
+		dwc3_writel(dwc->regs, DWC3_GUSB3PIPECTL(0), reg);
+
+		reg = dwc3_readl(dwc->regs, DWC3_GUSB2PHYCFG(0));
+		reg &= ~DWC3_GUSB2PHYCFG_PHYSOFTRST;
+		dwc3_writel(dwc->regs, DWC3_GUSB2PHYCFG(0), reg);
+
+		mdelay(100);
+
+		reg = dwc3_readl(dwc->regs, DWC3_GCTL);
+		reg &= ~DWC3_GCTL_CORESOFTRESET;
+		dwc3_writel(dwc->regs, DWC3_GCTL, reg);
+	}
+
 	reg = dwc3_readl(dwc->regs, DWC3_DCTL);
 	reg |= DWC3_DCTL_CSFTRST;
 	reg &= ~DWC3_DCTL_RUN_STOP;
@@ -105,6 +135,17 @@ done:
 	 */
 	if (DWC3_VER_IS_WITHIN(DWC31, ANY, 180A))
 		mdelay(50);
+
+	/*
+	 * The rk356x device controller does not complete an endpoint
+	 * configuration command that follows a soft reset too closely:
+	 * DEPCFG keeps CmdAct set and the gadget fails with "failed to
+	 * enable ep0out", although DEPSTARTCFG right before it completes.
+	 * The Rockchip U-Boot spends at least 200ms in its PHY setup between
+	 * the reset and its first endpoint command, so wait that long.
+	 */
+	if (dwc->rk356x)
+		mdelay(100);
 
 	mdelay(100);
 
@@ -758,6 +799,24 @@ static void dwc3_core_exit(struct dwc3 *dwc)
 	dwc3_free_scratch_buffers(dwc);
 }
 
+/**
+ * dwc3_device_soft_reset - reset the device side and set up the event buffers
+ * @dwc: pointer to our context structure
+ *
+ * Same as Linux dwc3_gadget_soft_reset(): brings the device controller into
+ * a defined state before the endpoint commands of a gadget are issued.
+ */
+int dwc3_device_soft_reset(struct dwc3 *dwc)
+{
+	int ret;
+
+	ret = dwc3_core_soft_reset(dwc);
+	if (ret)
+		return ret;
+
+	return dwc3_event_buffers_setup(dwc);
+}
+
 static int dwc3_core_init_mode(struct dwc3 *dwc)
 {
 	int ret;
@@ -1144,6 +1203,7 @@ void dwc3_of_parse(struct dwc3 *dwc)
 				"snps,dis_enblslpm_quirk");
 	dwc->dis_u2_freeclk_exists_quirk = dev_read_bool(dev,
 				"snps,dis-u2-freeclk-exists-quirk");
+	dwc->rk356x = device_is_compatible(dev, "rockchip,rk3568-dwc3");
 	dwc->tx_de_emphasis_quirk = dev_read_bool(dev,
 				"snps,tx_de_emphasis_quirk");
 	tmp = dev_read_u8_array_ptr(dev, "snps,tx_de_emphasis", 1);
@@ -1211,6 +1271,15 @@ int dwc3_init(struct dwc3 *dwc)
 		 */
 		if (dwc->revision >= DWC3_REVISION_290A)
 			reg |= DWC3_GUCTL1_DEV_L1_EXIT_BY_HW;
+
+		/*
+		 * The Rockchip U-Boot sets this for its loader, which only
+		 * uses the USB2 PHY at high speed.
+		 */
+		if (dwc->rk356x &&
+		    (dwc->maximum_speed == USB_SPEED_HIGH ||
+		     dwc->maximum_speed == USB_SPEED_FULL))
+			reg |= DWC3_GUCTL1_DEV_FORCE_20_CLK_FOR_30_CLK;
 
 		if (dwc->dis_tx_ipgap_linecheck_quirk)
 			reg |= DWC3_GUCTL1_TX_IPGAP_LINECHECK_DIS;

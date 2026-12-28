@@ -639,7 +639,7 @@ static ofnode usb_get_ofnode(struct udevice *hub, int port)
  */
 static int usb_find_and_bind_driver(struct udevice *parent,
 				    struct usb_device_descriptor *desc,
-				    struct usb_interface_descriptor *iface,
+				    struct usb_device *udev,
 				    int bus_seq, int devnum, int port,
 				    struct udevice **devp)
 {
@@ -658,30 +658,41 @@ static int usb_find_and_bind_driver(struct udevice *parent,
 		struct udevice *dev;
 		const struct driver *drv;
 		struct usb_dev_plat *plat;
+		int i;
 
 		for (id = entry->match; id->match_flags; id++) {
-			if (!usb_match_one_id(desc, iface, id))
-				continue;
-
-			drv = entry->driver;
 			/*
-			 * We could pass the descriptor to the driver as
-			 * plat (instead of NULL) and allow its bind()
-			 * method to return -ENOENT if it doesn't support this
-			 * device. That way we could continue the search to
-			 * find another driver. For now this doesn't seem
-			 * necesssary, so just bind the first match.
+			 * Composite devices may expose the interface a driver
+			 * is interested in after interface 0 (for example a
+			 * keyboard behind an audio interface), so match the
+			 * driver id against every interface of the config.
 			 */
-			ret = device_bind(parent, drv, drv->name, NULL, node,
-					  &dev);
-			if (ret)
-				goto error;
-			debug("%s: Match found: %s\n", __func__, drv->name);
-			dev->driver_data = id->driver_info;
-			plat = dev_get_parent_plat(dev);
-			plat->id = *id;
-			*devp = dev;
-			return 0;
+			for (i = 0; i < udev->config.no_of_if; i++) {
+				if (!usb_match_one_id(desc,
+						&udev->config.if_desc[i].desc,
+						id))
+					continue;
+
+				drv = entry->driver;
+				/*
+				 * We could pass the descriptor to the driver as
+				 * plat (instead of NULL) and allow its bind()
+				 * method to return -ENOENT if it doesn't support this
+				 * device. That way we could continue the search to
+				 * find another driver. For now this doesn't seem
+				 * necesssary, so just bind the first match.
+				 */
+				ret = device_bind(parent, drv, drv->name, NULL,
+						  node, &dev);
+				if (ret)
+					goto error;
+				debug("%s: Match found: %s\n", __func__, drv->name);
+				dev->driver_data = id->driver_info;
+				plat = dev_get_parent_plat(dev);
+				plat->id = *id;
+				*devp = dev;
+				return 0;
+			}
 		}
 	}
 
@@ -706,7 +717,7 @@ error:
  */
 static int usb_find_child(struct udevice *parent,
 			  struct usb_device_descriptor *desc,
-			  struct usb_interface_descriptor *iface,
+			  struct usb_device *udev,
 			  struct udevice **devp)
 {
 	struct udevice *dev;
@@ -716,15 +727,21 @@ static int usb_find_child(struct udevice *parent,
 	     dev;
 	     device_find_next_child(&dev)) {
 		struct usb_dev_plat *plat = dev_get_parent_plat(dev);
+		int i;
 
 		/* If this device is already in use, skip it */
 		if (device_active(dev))
 			continue;
 		debug("   %s: name='%s', plat=%d, desc=%d\n", __func__,
 		      dev->name, plat->id.bDeviceClass, desc->bDeviceClass);
-		if (usb_match_one_id(desc, iface, &plat->id)) {
-			*devp = dev;
-			return 0;
+		/* Match against every interface, see usb_find_and_bind_driver() */
+		for (i = 0; i < udev->config.no_of_if; i++) {
+			if (usb_match_one_id(desc,
+					     &udev->config.if_desc[i].desc,
+					     &plat->id)) {
+				*devp = dev;
+				return 0;
+			}
 		}
 	}
 
@@ -741,7 +758,6 @@ int usb_scan_device(struct udevice *parent, int port,
 	struct usb_device *parent_udev;
 	int ret;
 	ALLOC_CACHE_ALIGN_BUFFER(struct usb_device, udev, 1);
-	struct usb_interface_descriptor *iface = &udev->config.if_desc[0].desc;
 
 	*devp = NULL;
 	memset(udev, '\0', sizeof(*udev));
@@ -787,13 +803,13 @@ int usb_scan_device(struct udevice *parent, int port,
 	debug("read_descriptor for '%s': ret=%d\n", parent->name, ret);
 	if (ret)
 		return ret;
-	ret = usb_find_child(parent, &udev->descriptor, iface, &dev);
+	ret = usb_find_child(parent, &udev->descriptor, udev, &dev);
 	debug("** usb_find_child returns %d\n", ret);
 	if (ret) {
 		if (ret != -ENOENT)
 			return ret;
 		ret = usb_find_and_bind_driver(parent, &udev->descriptor,
-					       iface,
+					       udev,
 					       dev_seq(udev->controller_dev),
 					       udev->devnum, port, &dev);
 		if (ret)

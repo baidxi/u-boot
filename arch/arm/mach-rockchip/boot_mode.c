@@ -5,6 +5,7 @@
 
 #include <adc.h>
 #include <command.h>
+#include <dm/ofnode.h>
 #include <env.h>
 #include <log.h>
 #include <mmc.h>
@@ -42,10 +43,26 @@ void set_back_to_bootrom_dnl_flag(void)
 __weak int rockchip_dnl_key_pressed(void)
 {
 #if CONFIG_IS_ENABLED(ADC)
+	ofnode node;
+	u32 chns[2];
 	unsigned int val;
 	struct udevice *dev;
 	struct uclass *uc;
-	int ret;
+	int ret, channel = 1;
+
+	/*
+	 * The board device tree names the SARADC channel of its adc-keys in
+	 * the io-channels property of the adc-keys node (<&saradc channel>).
+	 * Boards differ in which channel carries the download/recovery key:
+	 * channel 1 is the usual Rockchip download key, but on some boards
+	 * (e.g. the LCKFB Taishan Pi RK3566, whose recovery/loader key is
+	 * channel 0) channel 1 is the hardware ID or a volume key.  Sample
+	 * the channel the adc-keys node names, channel 1 when there is none.
+	 */
+	node = ofnode_by_compatible(ofnode_null(), "adc-keys");
+	if (ofnode_valid(node) &&
+	    !ofnode_read_u32_array(node, "io-channels", chns, 2))
+		channel = chns[1];
 
 	ret = uclass_get(UCLASS_ADC, &uc);
 	if (ret)
@@ -54,7 +71,8 @@ __weak int rockchip_dnl_key_pressed(void)
 	ret = -ENODEV;
 	uclass_foreach_dev(dev, uc) {
 		if (!strncmp(dev->name, "saradc", 6)) {
-			ret = adc_channel_single_shot(dev->name, 1, &val);
+			ret = adc_channel_single_shot(dev->name, channel,
+						      &val);
 			break;
 		}
 	}
@@ -67,10 +85,28 @@ __weak int rockchip_dnl_key_pressed(void)
 		return false;
 	}
 
-	if ((val >= KEY_DOWN_MIN_VAL) && (val <= KEY_DOWN_MAX_VAL))
-		return true;
-	else
+	if (val < KEY_DOWN_MIN_VAL || val > KEY_DOWN_MAX_VAL)
 		return false;
+
+	/*
+	 * The key is held at power-up: enter the loader mode, rockusb run
+	 * from preboot by setup_boot_mode(), like the BOOT_LOADER boot mode
+	 * that `reboot bootloader` writes into the boot mode register.  The
+	 * key is still held on the next reset, so resetting into the bootrom
+	 * download mode would loop (or a key released in between would end in
+	 * maskrom rather than the loader).  setup_boot_mode() re-reads the
+	 * register after this check and takes its BOOT_LOADER path for the
+	 * value written here.  Without rockusb there is no loader mode, so
+	 * keep returning true: the caller sets the bootrom download flag and
+	 * resets.
+	 */
+	if (IS_ENABLED(CONFIG_CMD_ROCKUSB)) {
+		printf("download key pressed, entering loader mode...\n");
+		writel(BOOT_LOADER, CONFIG_ROCKCHIP_BOOT_MODE_REG);
+		return false;
+	}
+
+	return true;
 #else
 	return false;
 #endif

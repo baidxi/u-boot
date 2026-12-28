@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * Sunniwell Z96A (RK3568) U-Boot specific device tree additions.
+ */
+
+#include "rk356x-u-boot.dtsi"
+
+/ {
+	chosen {
+		u-boot,spl-boot-order = "same-as-spl", &sdhci;
+	};
+};
+
+&sdhci {
+	cap-mmc-highspeed;
+	mmc-hs200-1_8v;
+};
+
+&vop {
+	bootph-some-ram;
+	rockchip,boot-framebuffer = <&boot_fb>;
+};

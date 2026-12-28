@@ -5,6 +5,7 @@
  */
 
 #include <console.h>
+#include <stdio_dev.h>
 #include <serial.h>
 #include <malloc.h>
 
@@ -33,9 +34,10 @@ int iomux_match_device(struct stdio_dev **set, const int n, struct stdio_dev *sd
 int iomux_doenv(const int console, const char *arg)
 {
 	char *console_args, *temp, **start;
-	int i, j, io_flag, cs_idx, repeat;
+	int i, j, io_flag, cs_idx, repeat, count;
 	struct stdio_dev **cons_set, **old_set;
 	struct stdio_dev *dev;
+	struct list_head *pos;
 
 	console_args = strdup(arg);
 	if (console_args == NULL)
@@ -75,44 +77,75 @@ int iomux_doenv(const int console, const char *arg)
 		*temp = '\0';
 		start[i] = temp + 1;
 	}
-	cons_set = (struct stdio_dev **)calloc(i, sizeof(struct stdio_dev *));
+	io_flag = stdio_file_to_flags(console);
+	if (io_flag < 0) {
+		free(start);
+		free(console_args);
+		return 1;
+	}
+
+	/*
+	 * Looking a name up first lets a video console register itself on
+	 * demand (see stdio_get_by_name()).
+	 */
+	for (j = 0; j < i; j++)
+		console_search_dev(io_flag, start[j]);
+
+	/* A name may stand for several devices, see the loop below */
+	count = 0;
+	list_for_each(pos, stdio_get_list()) {
+		dev = list_entry(pos, struct stdio_dev, list);
+		if (!(dev->flags & io_flag))
+			continue;
+		for (j = 0; j < i; j++) {
+			if (!strcmp(dev->name, start[j])) {
+				count++;
+				break;
+			}
+		}
+	}
+
+	cons_set = (struct stdio_dev **)calloc(max(count, i),
+					      sizeof(struct stdio_dev *));
 	if (cons_set == NULL) {
 		free(start);
 		free(console_args);
 		return 1;
 	}
 
-	io_flag = stdio_file_to_flags(console);
-	if (io_flag < 0) {
-		free(start);
-		free(console_args);
-		free(cons_set);
-		return 1;
-	}
-
 	cs_idx = 0;
 	for (j = 0; j < i; j++) {
 		/*
-		 * Check whether the device exists and is valid.
-		 * console_assign() also calls console_search_dev(),
-		 * but I need the pointer to the device.
+		 * Check whether the device exists and is valid for this
+		 * direction.
 		 */
-		dev = console_search_dev(io_flag, start[j]);
-		if (dev == NULL)
-			continue;
-		/*
-		 * Prevent multiple entries for a device.
-		 */
-		 repeat = iomux_match_device(cons_set, cs_idx, dev);
-		 if (repeat >= 0)
-			continue;
-		/*
-		 * Try assigning the specified device.
-		 * This could screw up the console settings for apps.
-		 */
-		if (console_assign(console, start[j]) < 0)
-			continue;
-		cons_set[cs_idx++] = dev;
+		list_for_each(pos, stdio_get_list()) {
+			dev = list_entry(pos, struct stdio_dev, list);
+			if (strcmp(dev->name, start[j]) ||
+			    !(dev->flags & io_flag))
+				continue;
+			/*
+			 * Prevent multiple entries for a device.
+			 */
+			repeat = iomux_match_device(cons_set, cs_idx, dev);
+			if (repeat >= 0)
+				continue;
+			/*
+			 * Try assigning the specified device.
+			 * This could screw up the console settings for apps.
+			 */
+			if (console_assign_dev(console, dev) < 0)
+				continue;
+			cons_set[cs_idx++] = dev;
+			/*
+			 * Input takes every device carrying the name: USB
+			 * keyboards all register as "usbkbd", the built-in one
+			 * as well as the ones plugged in. Output stays on the
+			 * first one.
+			 */
+			if (console != stdin)
+				break;
+		}
 	}
 	free(console_args);
 	free(start);

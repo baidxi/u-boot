@@ -299,7 +299,7 @@ int dwc3_send_gadget_generic_command(struct dwc3 *dwc, unsigned cmd, u32 param)
 int dwc3_send_gadget_ep_cmd(struct dwc3 *dwc, unsigned ep,
 		unsigned cmd, struct dwc3_gadget_ep_cmd_params *params)
 {
-	u32			timeout = 500;
+	u32			timeout = dwc->rk356x ? 5000 : 500;
 	u32			saved_config = 0;
 	u32			reg;
 
@@ -1486,6 +1486,51 @@ static void dwc3_gadget_disable_irq(struct dwc3 *dwc)
 	dwc3_writel(dwc->regs, DWC3_DEVTEN, 0x00);
 }
 
+static void dwc3_gadget_dump_err_state(struct dwc3 *dwc)
+{
+	u32 depcmd = dwc3_readl(dwc->regs, DWC3_DEPCMD(0));
+	const char *cmd;
+	int n;
+
+	switch (DWC3_DEPCMD_CMD(depcmd)) {
+	case DWC3_DEPCMD_SETEPCONFIG:
+		cmd = "SETEPCONFIG";
+		break;
+	case DWC3_DEPCMD_SETTRANSFRESOURCE:
+		cmd = "SETTRANSFRESOURCE";
+		break;
+	case DWC3_DEPCMD_DEPSTARTCFG:
+		cmd = "DEPSTARTCFG";
+		break;
+	default:
+		cmd = "other";
+		break;
+	}
+
+	dev_err(dwc->dev, "GCTL %08x GUCTL1 %08x GUSB2PHYCFG0 %08x GUSB3PIPECTL0 %08x\n",
+		dwc3_readl(dwc->regs, DWC3_GCTL),
+		dwc3_readl(dwc->regs, DWC3_GUCTL1),
+		dwc3_readl(dwc->regs, DWC3_GUSB2PHYCFG(0)),
+		dwc3_readl(dwc->regs, DWC3_GUSB3PIPECTL(0)));
+	dev_err(dwc->dev, "DCFG %08x DCTL %08x DEVTEN %08x DSTS %08x\n",
+		dwc3_readl(dwc->regs, DWC3_DCFG),
+		dwc3_readl(dwc->regs, DWC3_DCTL),
+		dwc3_readl(dwc->regs, DWC3_DEVTEN),
+		dwc3_readl(dwc->regs, DWC3_DSTS));
+	dev_err(dwc->dev, "DEPCMD0 %08x (%s, CmdAct %d) PAR0 %08x PAR1 %08x\n",
+		depcmd, cmd, !!(depcmd & DWC3_DEPCMD_CMDACT),
+		dwc3_readl(dwc->regs, DWC3_DEPCMDPAR0(0)),
+		dwc3_readl(dwc->regs, DWC3_DEPCMDPAR1(0)));
+
+	for (n = 0; n < dwc->num_event_buffers; n++) {
+		dev_err(dwc->dev, "GEVNT%d ADR %08x:%08x SIZ %08x COUNT %08x\n", n,
+			dwc3_readl(dwc->regs, DWC3_GEVNTADRHI(n)),
+			dwc3_readl(dwc->regs, DWC3_GEVNTADRLO(n)),
+			dwc3_readl(dwc->regs, DWC3_GEVNTSIZ(n)),
+			dwc3_readl(dwc->regs, DWC3_GEVNTCOUNT(n)));
+	}
+}
+
 static int dwc3_gadget_start(struct usb_gadget *g,
 		struct usb_gadget_driver *driver)
 {
@@ -1493,6 +1538,7 @@ static int dwc3_gadget_start(struct usb_gadget *g,
 	struct dwc3_ep		*dep;
 	unsigned long		flags;
 	int			ret = 0;
+	int			n;
 	u32			reg;
 
 	spin_lock_irqsave(&dwc->lock, flags);
@@ -1506,6 +1552,32 @@ static int dwc3_gadget_start(struct usb_gadget *g,
 	}
 
 	dwc->gadget_driver	= driver;
+
+	if (dwc->rk356x) {
+		/*
+		 * Take the device controller over from whatever used it before
+		 * (the Rockchip usbplug of a loader hands it over after its own
+		 * gadget ran) and drop the events this produces: the TRM notes
+		 * that the controller does not report itself idle
+		 * (DSTS.CoreIdle, DSTS.DevCtrlHlt) while events are pending.
+		 * The soft reset includes the settle time the controller needs
+		 * before it accepts endpoint commands.
+		 */
+		ret = dwc3_device_soft_reset(dwc);
+		if (ret) {
+			dev_err(dwc->dev, "device soft reset failed: %d\n", ret);
+			goto err2;
+		}
+
+		for (n = 0; n < dwc->num_event_buffers; n++) {
+			u32 count;
+
+			count = dwc3_readl(dwc->regs, DWC3_GEVNTCOUNT(n)) &
+				DWC3_GEVNTCOUNT_MASK;
+			if (count)
+				dwc3_writel(dwc->regs, DWC3_GEVNTCOUNT(n), count);
+		}
+	}
 
 	reg = dwc3_readl(dwc->regs, DWC3_DCFG);
 	reg &= ~(DWC3_DCFG_SPEED_MASK);
@@ -1554,6 +1626,7 @@ static int dwc3_gadget_start(struct usb_gadget *g,
 			false);
 	if (ret) {
 		dev_err(dwc->dev, "failed to enable %s\n", dep->name);
+		dwc3_gadget_dump_err_state(dwc);
 		goto err2;
 	}
 
@@ -1562,6 +1635,7 @@ static int dwc3_gadget_start(struct usb_gadget *g,
 			false);
 	if (ret) {
 		dev_err(dwc->dev, "failed to enable %s\n", dep->name);
+		dwc3_gadget_dump_err_state(dwc);
 		goto err3;
 	}
 

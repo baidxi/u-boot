@@ -13,6 +13,7 @@
 #include <panel.h>
 #include <asm/gpio.h>
 #include <power/regulator.h>
+#include <linux/delay.h>
 
 #define EDID_I2C_ADDR	0x50
 
@@ -128,16 +129,18 @@ static int simple_panel_get_display_timing(struct udevice *dev,
 {
 	const struct simple_panel_drv_data *data =
 		(const struct simple_panel_drv_data *)dev_get_driver_data(dev);
-	const void *blob = gd->fdt_blob;
 	int ret;
 
 	/* Prefer the use of drm_display_mode if available */
 	if (data && data->modes && data->num_modes > 0)
 		return -ENODEV;
 
-	/* Check for timing subnode in panel node */
-	ret = fdtdec_decode_display_timing(blob, dev_of_offset(dev),
-					   0, timings);
+	/*
+	 * Check for timing subnode in panel node.  The ofnode form works with
+	 * the live tree as well: the offset of a device is only meaningful in
+	 * the flat one.
+	 */
+	ret = ofnode_decode_display_timing(dev_ofnode(dev), 0, timings);
 	if (!ret)
 		return ret;
 
@@ -193,6 +196,23 @@ static int simple_panel_probe(struct udevice *dev)
 		debug("%s: failed to enable regulator '%s' %d\n",
 		      __func__, priv->reg->name, ret);
 		return ret;
+	}
+
+	/*
+	 * A panel with an enable line gets it after the time it needs from its
+	 * power up, and is left alone for the time it needs after that, as the
+	 * Linux driver does between its prepare and enable steps: the controller
+	 * behind it uses the panel from here on.
+	 */
+	if (dm_gpio_is_valid(&priv->enable)) {
+		uint delay = dev_read_u32_default(dev, "prepare-delay-ms", 0);
+
+		if (delay)
+			mdelay(delay);
+		dm_gpio_set_value(&priv->enable, 1);
+		delay = dev_read_u32_default(dev, "enable-delay-ms", 0);
+		if (delay)
+			mdelay(delay);
 	}
 
 	if (data && data->mipi_dsi)

@@ -19,6 +19,7 @@ int console_init_r(void);	/* After  relocation; uses the console stuff */
 int console_start(int file, struct stdio_dev *sdev);	/* Start a console device */
 void console_stop(int file, struct stdio_dev *sdev);	/* Stop a console device */
 int console_assign(int file, const char *devname);	/* Assign the console */
+int console_assign_dev(int file, struct stdio_dev *dev);	/* Assign a given device */
 int ctrlc(void);
 int had_ctrlc(void);	/* have we had a Control-C since last clear? */
 void clear_ctrlc(void);	/* clear the Control-C condition */

@@ -89,24 +89,45 @@ config DISPLAY_ROCKCHIP_RK3588_EDP
 	help
 	  Enable the Analogix eDP TX controller of the RK3588 with its Samsung
 	  HDMI TX/eDP combo PHY. The timing of the panel is read from its EDID
-	  over the AUX channel, or taken from the device tree; the link is
+	  over the AUX channel, corrected by the flags its device tree node
+	  names, or taken from the device tree; the link is
 	  trained and the video stream of a video port is sent out. The panel
 	  is found through the device tree graph on the output port of the
 	  controller, where the simple-panel driver powers it; its backlight is
 	  turned on by the video controller through the bridge.
 
+config DISPLAY_ROCKCHIP_RK3568_EDP
+	bool "RK3568 eDP TX controller"
+	depends on ROCKCHIP_RK3568
+	select PHY_ROCKCHIP_NANENG_EDP
+	select VIDEO_BRIDGE
+	imply SIMPLE_PANEL
+	imply BACKLIGHT_PWM
+	imply DM_REGULATOR_FIXED
+	help
+	  Enable the Analogix eDP TX controller of the RK3568 with its NanoEng
+	  eDP TX PHY, set up through its GRF. The timing of the panel is read
+	  from its EDID over the AUX channel, corrected by the flags its device
+	  tree node names (the sync polarity), or taken from the device tree
+	  when the EDID does not come through; the
+	  link is trained and the video stream of a video port is sent out. The
+	  panel is found through the device tree graph on the output port of the
+	  controller, where the simple-panel driver powers it; its backlight is
+	  turned on by the video controller through the bridge.
+
 config VIDEO_ROCKCHIP_VOP2
-	bool "RK3588 VOP2 video output processor"
-	depends on ROCKCHIP_RK3588
+	bool "RK3588/RK3568 VOP2 video output processor"
+	depends on ROCKCHIP_RK3588 || ROCKCHIP_RK3568
 	select DISPLAY
 	select EVENT
 	select VIDEO_BRIDGE
 	help
-	  Enable the Video Output Processor (VOP2) of the Rockchip RK3588 SoC.
-	  The video port to drive and its output (MIPI DSI, ...) are taken from
-	  the device tree OF graph: an endpoint of the "ports" node must point
-	  at a video bridge or display device. The frame buffer size is set by
-	  VIDEO_ROCKCHIP_MAX_XRES and VIDEO_ROCKCHIP_MAX_YRES.
+	  Enable the Video Output Processor (VOP2) of the Rockchip RK3588 and
+	  RK3568/RK3566 SoCs. The video port to drive and its output (HDMI,
+	  eDP, MIPI DSI, ...) are taken from the device tree OF graph: an
+	  endpoint of the "ports" node must point at a video bridge or display
+	  device. The frame buffer size is set by VIDEO_ROCKCHIP_MAX_XRES and
+	  VIDEO_ROCKCHIP_MAX_YRES.
 
 config CMD_VOP
 	bool "vop - VOP2 information"

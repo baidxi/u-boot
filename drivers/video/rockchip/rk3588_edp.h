@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0+ */
 /*
- * Rockchip RK3588 eDP TX controller registers.
+ * Rockchip RK3588/RK3568 eDP TX controller registers.
  *
  * Register offsets and bit fields follow chapter 23 "EDP TX Controller" of
- * the RK3588 TRM. The controller is the Analogix eDP core that the Linux
- * driver drivers/gpu/drm/bridge/analogix/ drives; the registers of its
- * analog block, which the TRM does not list, are taken from that driver.
+ * the RK3588 TRM and chapter 31 of the RK3568 TRM: both SoCs carry the same
+ * Analogix eDP core that the Linux driver drivers/gpu/drm/bridge/analogix/
+ * drives; the registers of its analog block, which the TRMs do not list, are
+ * taken from that driver.
  */
 
 #ifndef __RK3588_EDP_H

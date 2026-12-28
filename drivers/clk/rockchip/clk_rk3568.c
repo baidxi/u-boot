@@ -457,10 +457,58 @@ static int rk3568_pmuclk_set_parent(struct clk *clk, struct clk *parent)
 	}
 }
 
+#define RK3568_GATE(id, con, bit)	{ id, con, BIT(bit) }
+
+/* A clock gate: the register index and the bit, a set bit gates the clock off */
+struct rk3568_gate {
+	unsigned long id;
+	u8 con;
+	u32 bit;
+};
+
+/*
+ * Open the gate of the clock among the listed ones. Linux closes the gates
+ * of the clocks it does not use, so a warm boot can hand over a gated
+ * display.
+ */
+static int rk3568_gates_open(struct clk *clk, const struct rk3568_gate *gates,
+			     unsigned int num, void *con)
+{
+	bool known = false;
+	unsigned int i;
+
+	for (i = 0; i < num; i++) {
+		if (gates[i].id != clk->id)
+			continue;
+
+		/* a set bit gates the clock off */
+		rk_clrreg(con + gates[i].con * sizeof(u32), gates[i].bit);
+		known = true;
+	}
+
+	/* the gate of every other clock is left as it is out of reset */
+	return known ? 0 : -ENOSYS;
+}
+
+/* The 24 MHz reference clock of the eDP PHY is the oscillator behind a gate */
+static const struct rk3568_gate rk3568_pmu_gates[] = {
+	RK3568_GATE(XIN_OSC0_EDPPHY_G, 2, 15),
+};
+
+static int rk3568_pmuclk_enable(struct clk *clk)
+{
+	struct rk3568_pmuclk_priv *priv = dev_get_priv(clk->dev);
+
+	return rk3568_gates_open(clk, rk3568_pmu_gates,
+				 ARRAY_SIZE(rk3568_pmu_gates),
+				 priv->pmucru->pmu_clkgate_con);
+}
+
 static struct clk_ops rk3568_pmuclk_ops = {
 	.get_rate = rk3568_pmuclk_get_rate,
 	.set_rate = rk3568_pmuclk_set_rate,
 	.set_parent = rk3568_pmuclk_set_parent,
+	.enable = rk3568_pmuclk_enable,
 };
 
 static int rk3568_pmuclk_probe(struct udevice *dev)
@@ -2854,9 +2902,41 @@ static int rk3568_clk_set_parent(struct clk *clk, struct clk *parent)
 }
 #endif
 
+/*
+ * Display clock gates: the VOP2, and behind it the HDMI TX and the eDP TX
+ * controller with its PHY.
+ */
+static const struct rk3568_gate rk3568_gates[] = {
+	/* VOP: the AHB clock of the video output domain, AXI, AHB and pixel clocks */
+	RK3568_GATE(HCLK_VO, 20, 1),
+	RK3568_GATE(ACLK_VOP, 20, 8),
+	RK3568_GATE(HCLK_VOP, 20, 9),
+	RK3568_GATE(DCLK_VOP0, 20, 10),
+	RK3568_GATE(DCLK_VOP1, 20, 11),
+	RK3568_GATE(DCLK_VOP2, 20, 12),
+	/* HDMI TX */
+	RK3568_GATE(PCLK_HDMI_HOST, 21, 3),
+	RK3568_GATE(CLK_HDMI_SFR, 21, 4),
+	RK3568_GATE(CLK_HDMI_CEC, 21, 5),
+	/* eDP TX controller: its register clock and the 200 MHz clock */
+	RK3568_GATE(PCLK_EDP_CTRL, 21, 8),
+	RK3568_GATE(CLK_EDP_200M, 21, 9),
+	/* the GRF of the eDP PHY */
+	RK3568_GATE(PCLK_EDPPHY_GRF, 34, 14),
+};
+
+static int rk3568_clk_enable(struct clk *clk)
+{
+	struct rk3568_clk_priv *priv = dev_get_priv(clk->dev);
+
+	return rk3568_gates_open(clk, rk3568_gates, ARRAY_SIZE(rk3568_gates),
+				 priv->cru->clkgate_con);
+}
+
 static struct clk_ops rk3568_clk_ops = {
 	.get_rate = rk3568_clk_get_rate,
 	.set_rate = rk3568_clk_set_rate,
+	.enable = rk3568_clk_enable,
 #if (CONFIG_IS_ENABLED(OF_CONTROL)) || (!CONFIG_IS_ENABLED(OF_PLATDATA))
 	.set_parent = rk3568_clk_set_parent,
 #endif

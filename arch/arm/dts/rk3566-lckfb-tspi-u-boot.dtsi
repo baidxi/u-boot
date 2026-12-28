@@ -9,3 +9,25 @@
 &rgb_led_b {
 	default-state = "off";
 };
+
+/*
+ * Display: the VOP2 has to be bound before relocation, otherwise its frame
+ * buffer is not reserved from the video memory.  Video port 0 drives the
+ * HDMI TX and takes its pixel clock from the HDMI PLL (PLL_HPLL), which
+ * the assigned-clock-parents of the board device tree select and the clock
+ * driver sets to the pixel clock of the mode.
+ */
+&vop {
+	bootph-some-ram;
+};
+
+/*
+ * rockusb uses the OTG controller as a USB2-only device (rk3566 has no
+ * combo PHY for it), like the Rockchip U-Boot loader does: high speed and
+ * no suspend of the USB3 PHY it does not have.
+ */
+&usb_host0_xhci {
+	dr_mode = "peripheral";
+	maximum-speed = "high-speed";
+	snps,dis_u3_susphy_quirk;
+};

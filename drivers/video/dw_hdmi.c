@@ -446,12 +446,13 @@ static int hdmi_phy_configure(struct dw_hdmi *hdmi, u32 mpixelclock)
 	start = get_timer(0);
 	do {
 		val = hdmi_read(hdmi, HDMI_PHY_STAT0);
-		if (!(val & HDMI_PHY_TX_PHY_LOCK))
+		if (val & HDMI_PHY_TX_PHY_LOCK)
 			return 0;
 
 		udelay(100);
-	} while (get_timer(start) < 5);
+	} while (get_timer(start) < 100);
 
+	debug("phy pll is not locked\n");
 	return -1;
 }
 

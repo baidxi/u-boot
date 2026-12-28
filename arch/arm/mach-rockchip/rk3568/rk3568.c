@@ -134,6 +134,16 @@ int arch_cpu_init(void)
 	/* Set the emmc sdmmc0 to secure */
 	rk_clrreg(SGRF_BASE + SGRF_SOC_CON4, (EMMC_HPROT_SECURE_CTRL << 11
 		| SDMMC0_HPROT_SECURE_CTRL << 4));
+
+	/*
+	 * Leave the USB3.0 OTG controller AXI master non-secure
+	 * (SGRF_SOC_CON4[1:0] = 0, TRM 17.6.1 "Some Special Settings before
+	 * Initialization"), as the Rockchip usbplug does before it hands the
+	 * loader over, so that U-Boot in the non-secure world can use the
+	 * controller for rockusb.  The SGRF is a secure register, so this has
+	 * to happen here in SPL.
+	 */
+	rk_clrreg(SGRF_BASE + SGRF_SOC_CON4, 0x3);
 	/* set the emmc driver strength to level 2 */
 	writel(0x3f3f0707, GRF_BASE + GRF_GPIO1B_DS_2);
 	writel(0x3f3f0707, GRF_BASE + GRF_GPIO1B_DS_3);

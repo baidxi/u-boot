@@ -579,18 +579,36 @@ static int usb_kbd_probe_dev(struct usb_device *dev, unsigned int ifnum)
 				      USB_KBD_BOOT_REPORT_SIZE, data->new,
 				      data->intinterval);
 	if (!data->intq) {
-#elif defined(CONFIG_SYS_USB_EVENT_POLL_VIA_CONTROL_EP)
-	if (usb_get_report(dev, iface->desc.bInterfaceNumber,
-			   1, 0, data->new, USB_KBD_BOOT_REPORT_SIZE) < 0) {
-#else
-	if (usb_int_msg(dev, data->intpipe, data->new, data->intpktsize,
-			data->intinterval, false) < 0) {
-#endif
 		printf("Failed to get keyboard state from device %04x:%04x\n",
 		       dev->descriptor.idVendor, dev->descriptor.idProduct);
 		/* Abort, we don't want to use that non-functional keyboard. */
 		return 0;
 	}
+#elif defined(CONFIG_SYS_USB_EVENT_POLL_VIA_CONTROL_EP)
+	if (usb_get_report(dev, iface->desc.bInterfaceNumber,
+			   1, 0, data->new, USB_KBD_BOOT_REPORT_SIZE) < 0) {
+		printf("Failed to get keyboard state from device %04x:%04x\n",
+		       dev->descriptor.idVendor, dev->descriptor.idProduct);
+		/* Abort, we don't want to use that non-functional keyboard. */
+		return 0;
+	}
+#else
+	/*
+	 * A keyboard that is idle sends no report until a key is pressed
+	 * (see the Apple and Keychron quirk above), so a timeout on the first
+	 * read does not make it a dead keyboard: ask for its state over the
+	 * control endpoint before giving up on it.
+	 */
+	if (usb_int_msg(dev, data->intpipe, data->new, data->intpktsize,
+			data->intinterval, false) < 0 &&
+	    usb_get_report(dev, iface->desc.bInterfaceNumber, 1, 0, data->new,
+			   USB_KBD_BOOT_REPORT_SIZE) < 0) {
+		printf("Failed to get keyboard state from device %04x:%04x\n",
+		       dev->descriptor.idVendor, dev->descriptor.idProduct);
+		/* Abort, we don't want to use that non-functional keyboard. */
+		return 0;
+	}
+#endif
 
 	/* Success. */
 	return 1;
@@ -601,8 +619,14 @@ static int probe_usb_keyboard(struct usb_device *dev)
 	char *stdinname;
 	struct stdio_dev usb_kbd_dev;
 	unsigned int ifnum;
-	unsigned int max_ifnum = min((unsigned int)USB_MAX_ACTIVE_INTERFACES,
-				     (unsigned int)dev->config.no_of_if);
+	/*
+	 * Scan every interface of the configuration: a composite device may
+	 * carry the boot keyboard interface after other interfaces (for
+	 * example an audio/microphone interface), so it is not necessarily
+	 * interface 0.  dev->config.no_of_if is bounded by USB_MAXINTERFACES,
+	 * the size of the if_desc[] array.
+	 */
+	unsigned int max_ifnum = dev->config.no_of_if;
 	int error;
 
 	/* Try probing the keyboard */

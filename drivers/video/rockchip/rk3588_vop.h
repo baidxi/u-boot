@@ -108,7 +108,10 @@
 #define RK3588_VP_DSP_CTRL_PRE_DITHER_DOWN_EN		BIT(16)
 #define RK3588_VP_DSP_CTRL_CORE_DCLK_DIV		BIT(4)
 #define RK3588_VP_DSP_CTRL_OUT_MODE			GENMASK(3, 0)
-/* The MIPI DSI controllers take P888, the eDP TX takes AAAA (10 bit components) */
+/*
+ * The MIPI DSI controllers and the RK3568 eDP TX take P888 (24 bit
+ * components), the RK3588 eDP TX and the RK3568 HDMI TX take AAAA (10 bit).
+ */
 #define RK3588_VP_OUT_MODE_P888				0
 #define RK3588_VP_OUT_MODE_AAAA				15
 
@@ -132,16 +135,22 @@
 
 #define RK3588_VOP_VP_BG_MIX_CTRL_BG_DLY	GENMASK(31, 24)
 
-/* OVL_LAYER_SEL: four bits per layer holding the id of the window shown */
+/*
+ * OVL_LAYER_SEL: per layer a four bit stride holding the id of the window
+ * shown in a field of RK3588_VOP_LAYER_SEL_WIDTH (RK3588) or three bits
+ * (RK3568).
+ */
 #define RK3588_VOP_NUM_LAYERS		8
+#define RK3588_VOP_LAYER_SEL_SHIFT(layer)	((layer) * 4)
 #define RK3588_VOP_LAYER_SEL(layer, win)	((win) << ((layer) * 4))
-#define RK3588_VOP_LAYER_SEL_MASK(layer)	(0xfU << ((layer) * 4))
+#define RK3588_VOP_LAYER_SEL_WIDTH		4
 
 /*
- * OVL_PORT_SEL: bits 17..30 hold the video port each Cluster window is
- * attached to (two bits each starting at bit 16), bits 0..15 hold the last
- * layer owned by video port 0..3 (four bits each). The last layer field of
- * a video port without layers is fixed to 8.
+ * OVL_PORT_SEL: bits 16..31 hold the video port each window is attached to,
+ * two bits each: the Cluster windows from bit 16 (RK3588 four, RK3568 two),
+ * the Esmart and Smart windows from bit 24. Bits 0..15 hold the last layer
+ * owned by video port 0..3 (four bits each). The last layer field of a
+ * video port without layers is fixed to 8.
  */
 #define RK3588_VOP_PORT_NO_LAYERS	8
 
@@ -159,8 +168,8 @@
 #define RK3588_VOP_CLUSTER_DLY_NUM_CLUSTER0_1	GENMASK(15, 8)
 
 /*
- * Cluster0 window, used as the single primary window. The other windows
- * start at 0x200 steps (Cluster1 0x1200, Cluster2 0x1400, ...).
+ * Cluster0 window, the single primary window of the RK3588. The other
+ * windows start at 0x200 steps (Cluster1 0x1200, Cluster2 0x1400, ...).
  */
 #define RK3588_VOP_WIN_CLUSTER0_BASE		0x1000
 #define RK3588_VOP_WIN_SIZE			0x200

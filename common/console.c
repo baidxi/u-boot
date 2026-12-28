@@ -994,6 +994,22 @@ int console_assign(int file, const char *devname)
 	return -1;
 }
 
+int console_assign_dev(int file, struct stdio_dev *dev)
+{
+	int flag;
+
+	/* Check for valid file */
+	flag = stdio_file_to_flags(file);
+	if (flag < 0)
+		return flag;
+
+	/* The device has to support the direction */
+	if (dev && (dev->flags & flag))
+		return console_setfile(file, dev);
+
+	return -1;
+}
+
 /* return true if the 'silent' flag is removed */
 static bool console_update_silent(void)
 {

@@ -358,14 +358,35 @@ int fastboot_set_reboot_flag(enum fastboot_reboot_reason reason)
 }
 #endif
 
-#if IS_ENABLED(CONFIG_ROCKCHIP_RK3588)
+/*
+ * Chip info for K_FW_GET_CHIP_VER: the 16 bytes the bootrom leaves in the
+ * chips that still have it.  The first word is the SoC tag the Rockchip
+ * tools (upgrade_tool "Check Chip", rkdeveloptool rci) compare against the
+ * firmware's support type; it is the chip name in ASCII read big-endian,
+ * e.g. "3568" -> 0x33353638.  The vendor u-boot fills the same values
+ * (arch/arm/mach-rockchip/chip_info.c: rockchip_rockusb_get_chip_info()),
+ * where CONFIG_ROCKCHIP_RK3568 covers the whole RK356x family (RK3566 and
+ * RK3568) and both flash with an -RK3568 image.
+ */
+#if IS_ENABLED(CONFIG_ROCKCHIP_RK3588) || IS_ENABLED(CONFIG_ROCKCHIP_RK3568)
 int rk_get_bootrom_chip_version(unsigned int *chip_info, int size)
 {
 	if (!chip_info || size < 1)
 		return -EINVAL;
 
-	/* RK3588 chip tag, same value as Rockchip's rockusb chip info */
-	chip_info[0] = 0x33353838;
+#if IS_ENABLED(CONFIG_ROCKCHIP_RK3588)
+	chip_info[0] = 0x33353838;	/* "3588" */
+#elif IS_ENABLED(CONFIG_ROCKCHIP_RK3568)
+	/*
+	 * RK356x, i.e. RK3568 and RK3566: mainline has one SoC symbol for
+	 * the family (the rk3566 boards/defconfigs select ROCKCHIP_RK3568),
+	 * and the RK3568 tag is the one the tools expect for both -- the
+	 * vendor u-boot's chip_info.c has no RK3566 entry, the vendor
+	 * mkupdate.sh maps rk356x to -RK3568 and gen-updateimg.sh does the
+	 * same here.
+	 */
+	chip_info[0] = 0x33353638;	/* "3568" */
+#endif
 
 	return 0;
 }

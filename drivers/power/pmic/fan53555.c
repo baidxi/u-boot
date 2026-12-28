@@ -75,6 +75,7 @@ static const struct udevice_id pmic_fan53555_match[] = {
 	{ .compatible = "fcs,fan53555", .data = FAN53555_VENDOR_FAIRCHILD, },
 	{ .compatible = "silergy,syr827", .data = FAN53555_VENDOR_SILERGY, },
 	{ .compatible = "silergy,syr828", .data = FAN53555_VENDOR_SILERGY, },
+	{ .compatible = "tcs,tcs452x",  .data = FAN53555_VENDOR_TCS },
 	{ },
 };
 

@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0+
 /*
- * Rockchip RK3588 eDP TX controller
+ * Rockchip eDP TX controller of the RK3588 and the RK3568
  *
- * The controller is the Analogix eDP core; the Samsung HDMI TX/eDP combo
- * PHY behind it carries the main link lanes and the AUX channel. As a video
- * bridge it reads the EDID of the panel over the AUX channel and hands the
- * timing of the panel to the video controller, then trains the link and
- * sends the video stream of the video port out.
+ * The controller is the Analogix eDP core; the PHY behind it carries the
+ * main link lanes and the AUX channel: the Samsung HDMI TX/eDP combo PHY on
+ * the RK3588, the NanoEng eDP TX PHY on the RK3568. As a video bridge it
+ * reads the EDID of the panel over the AUX channel and hands the timing of
+ * the panel to the video controller, then trains the link and sends the
+ * video stream of the video port out. What differs between the SoCs is in
+ * the device data of each compatible.
  *
- * Register sequences follow chapter 23 "EDP TX Controller" of the RK3588 TRM
- * and the Linux driver in drivers/gpu/drm/bridge/analogix/.
+ * Register sequences follow chapter 23 "EDP TX Controller" of the RK3588 TRM,
+ * chapter 31 of the RK3568 TRM, and the Linux driver in
+ * drivers/gpu/drm/bridge/analogix/.
  */
 
 #define LOG_CATEGORY UCLASS_VIDEO_BRIDGE
@@ -98,7 +101,7 @@ struct rk3588_edp_link_rate {
 	u32 rate;
 };
 
-/* The link rates of the controller; the PHY does not carry HBR3 */
+/* The link rates of the controllers; the PHY decides how far they go, see max_link_rate */
 static const struct rk3588_edp_link_rate edp_link_rates[] = {
 	{ DP_LINK_BW_1_62, 1620 },
 	{ DP_LINK_BW_2_7, 2700 },
@@ -106,12 +109,34 @@ static const struct rk3588_edp_link_rate edp_link_rates[] = {
 };
 
 /**
+ * struct rk3588_edp_data - what differs between the SoCs around the core
+ * @max_link_rate: highest link rate code the PHY behind the core carries
+ * @force_low_active_syncs: the video port has no polarity control for its
+ *	eDP pins, so both syncs are taken as low active whatever the timing
+ *	says (RK3588); otherwise they follow the timing (RK3568)
+ * @vo1_grf: the eDP interface is enabled through a VO1 GRF register, named
+ * by a "rockchip,grf" phandle (RK3588)
+ * @phy_status: offset of the status register of the PHY in its GRF
+ * @dump_phy: show the registers of the PHY, for the vop command
+ */
+struct rk3588_edp_data {
+	u8 max_link_rate;
+	bool force_low_active_syncs;
+	bool vo1_grf;
+	u32 phy_status;
+#if IS_ENABLED(CONFIG_CMD_VOP)
+	void (*dump_phy)(struct udevice *phy);
+#endif
+};
+
+/**
  * struct rk3588_edp_priv - private data of the eDP controller
  * @dev: the eDP controller
+ * @data: the SoC the controller is part of
  * @regs: controller registers
- * @grf: VO1 GRF with the eDP interface enable
+ * @grf: VO1 GRF with the eDP interface enable, NULL where there is none
  * @grf_offset: GRF register holding the eDP interface enable
- * @phy: combo PHY with the main link lanes and the AUX channel
+ * @phy: PHY with the main link lanes and the AUX channel
  * @panel: panel behind the controller, NULL if there is none
  * @enable_delay_ms: time the panel needs between the video and its backlight
  * @force_hpd: the HPD line of the panel is not wired to the SoC, take it as plugged
@@ -126,6 +151,7 @@ static const struct rk3588_edp_link_rate edp_link_rates[] = {
  */
 struct rk3588_edp_priv {
 	struct udevice *dev;
+	const struct rk3588_edp_data *data;
 	void __iomem *regs;
 	struct regmap *grf;
 	u32 grf_offset;
@@ -368,15 +394,20 @@ static int edp_dpcd_writeb(struct rk3588_edp_priv *edp, u32 address, u8 value)
  * @buf_size: size of the buffer; an EDID_EXT_SIZE byte buffer also receives
  *	the first extension block
  *
+ * Every block of 16 bytes is its own I2C transaction: the write of the word
+ * offset opens it with MOT, the read closes it, as the vendor drivers do.
+ * A sink that keeps no I2C transaction open reads right that way too.
+ *
  * The base block carries the preferred timing. The first extension block only
  * counts when its checksum is good, the base block alone is enough then.
  *
- * Return: number of bytes read, -ve on error
+ * Return: number of bytes read, -EBADMSG if the checksum of the base block is
+ * wrong (its bytes are printed then), -ve on any other error
  */
 static int edp_read_edid(struct rk3588_edp_priv *edp, u8 *buf, int buf_size)
 {
 	unsigned int offset, size;
-	u8 request, reg;
+	u8 reg;
 	int ret;
 
 	size = EDID_SIZE;
@@ -388,11 +419,8 @@ static int edp_read_edid(struct rk3588_edp_priv *edp, u8 *buf, int buf_size)
 		if (ret)
 			return log_ret(ret);
 
-		/* only the read of the last block ends the transaction */
-		request = DP_AUX_I2C_READ;
-		if (offset + 16 < size)
-			request |= DP_AUX_I2C_MOT;
-		ret = edp_aux_transfer(edp, request, EDID_I2C_ADDR,
+		/* the read ends the transaction */
+		ret = edp_aux_transfer(edp, DP_AUX_I2C_READ, EDID_I2C_ADDR,
 				       buf + offset, 16);
 		if (ret)
 			return log_ret(ret);
@@ -404,8 +432,10 @@ static int edp_read_edid(struct rk3588_edp_priv *edp, u8 *buf, int buf_size)
 
 	ret = size;
 	if (edid_check_checksum(buf)) {
-		dev_err(edp->dev, "the EDID of the panel has a wrong checksum\n");
-		ret = -EIO;
+		dev_err(edp->dev,
+			"the EDID of the panel has a wrong checksum, its base block:\n");
+		print_buffer(0, buf, 1, EDID_SIZE, 16);
+		ret = -EBADMSG;
 	} else if (size > EDID_SIZE && edid_check_checksum(buf + EDID_SIZE)) {
 		/* the base block alone is enough */
 		ret = EDID_SIZE;
@@ -618,14 +648,21 @@ static void edp_dump_aux(struct rk3588_edp_priv *edp)
 		on < 0 ? "unknown" : on ? "on" : "OFF", get_timer(edp->powered_on),
 		!!(edp_read(edp, RK3588_EDP_SYS_CTL_3) & RK3588_EDP_HPD_STATUS));
 
-	regmap_read(edp->grf, edp->grf_offset, &vo1);
+	if (edp->grf)
+		regmap_read(edp->grf, edp->grf_offset, &vo1);
+	/* the GRF of the PHY: the one its node names, or the syscon it sits in */
 	grf = syscon_regmap_lookup_by_phandle(edp->phy.dev, "rockchip,grf");
-	if (!IS_ERR(grf)) {
+	if (IS_ERR(grf))
+		grf = syscon_get_regmap(dev_get_parent(edp->phy.dev));
+	if (!IS_ERR_OR_NULL(grf)) {
 		regmap_read(grf, 0x00, &con0);
-		regmap_read(grf, 0x80, &status);
+		regmap_read(grf, edp->data->phy_status, &status);
 	}
-	dev_err(edp->dev, "VO1 GRF %#x = %#x, PHY GRF CON0 = %#x, STATUS0 = %#x\n",
-		edp->grf_offset, vo1, con0, status);
+	if (edp->grf)
+		dev_err(edp->dev, "VO1 GRF %#x = %#x, PHY GRF CON0 = %#x, STATUS0 = %#x\n",
+			edp->grf_offset, vo1, con0, status);
+	else
+		dev_err(edp->dev, "PHY GRF CON0 = %#x, STATUS0 = %#x\n", con0, status);
 
 	dev_err(edp->dev, "FUNC_EN_2 %#x SYS_CTL_3 %#x PD %#x BIAS %#x DEBUG_CTL %#x\n",
 		edp_read(edp, RK3588_EDP_FUNC_EN_2), edp_read(edp, RK3588_EDP_SYS_CTL_3),
@@ -698,7 +735,8 @@ static int edp_read_link_caps(struct rk3588_edp_priv *edp)
 	}
 
 	for (rate = 0; rate < ARRAY_SIZE(edp_link_rates); rate++) {
-		if (edp_link_rates[rate].code > edp->dpcd[DP_MAX_LINK_RATE])
+		if (edp_link_rates[rate].code > edp->dpcd[DP_MAX_LINK_RATE] ||
+		    edp_link_rates[rate].code > edp->data->max_link_rate)
 			break;
 		edp->link_rate = rate;
 	}
@@ -901,6 +939,37 @@ static void edp_lt_wait(const struct rk3588_edp_priv *edp, bool equalisation)
 		udelay(delay_us);
 }
 
+/*
+ * Take the drive settings the sink asks for, and refuse a combination no
+ * transmitter drives: a panel that sees no signal at all asks for the
+ * highest voltage swing together with pre-emphasis. The PHY would reject it
+ * without a word about the lanes.
+ */
+static int edp_get_adjust_train_checked(struct rk3588_edp_priv *edp,
+					const u8 *link_status)
+{
+	unsigned int lane;
+
+	edp_get_adjust_train(link_status, edp->train_set, edp->lane_count);
+
+	for (lane = 0; lane < edp->lane_count; lane++) {
+		u8 voltage = edp->train_set[lane] & DP_TRAIN_VOLTAGE_SWING_MASK;
+		u8 pre = (edp->train_set[lane] & DP_TRAIN_PRE_EMPHASIS_MASK) >>
+			 DP_TRAIN_PRE_EMPHASIS_SHIFT;
+
+		if (voltage + pre > 3) {
+			dev_err(edp->dev,
+				"the panel asks for voltage swing %u with pre-emphasis %u on lane %u, which no transmitter drives; link status %02x %02x %02x %02x %02x %02x\n",
+				voltage, pre, lane, link_status[0], link_status[1],
+				link_status[2], link_status[3], link_status[4],
+				link_status[5]);
+			return -EIO;
+		}
+	}
+
+	return 0;
+}
+
 static int edp_set_lane_link_training(struct rk3588_edp_priv *edp)
 {
 	unsigned int lane;
@@ -986,7 +1055,9 @@ static int edp_link_train(struct rk3588_edp_priv *edp)
 		if (edp_clock_recovery_ok(link_status, edp->lane_count))
 			break;
 
-		edp_get_adjust_train(link_status, edp->train_set, edp->lane_count);
+		ret = edp_get_adjust_train_checked(edp, link_status);
+		if (ret)
+			return ret;
 	}
 	if (tries == MAX_CR_LOOP) {
 		dev_err(edp->dev, "clock recovery failed, link status %02x %02x\n",
@@ -1035,7 +1106,9 @@ static int edp_link_train(struct rk3588_edp_priv *edp)
 			break;
 		}
 
-		edp_get_adjust_train(link_status, edp->train_set, edp->lane_count);
+		ret = edp_get_adjust_train_checked(edp, link_status);
+		if (ret)
+			return ret;
 	}
 	if (!equalized) {
 		dev_err(edp->dev,
@@ -1202,6 +1275,7 @@ static int edp_video_enable(struct rk3588_edp_priv *edp)
 {
 	unsigned int stable = 0;
 	ulong start;
+	u32 pol;
 	int ret;
 
 	/* the video comes in through the slave (video capture) block */
@@ -1211,14 +1285,24 @@ static int edp_video_enable(struct rk3588_edp_priv *edp)
 	edp_init_video(edp);
 
 	/*
-	 * The video port has no polarity control for its eDP pins, so both
-	 * syncs are taken as low active, as the vendor Linux driver does for
-	 * the RK3588.
+	 * The video port of the RK3588 has no polarity control for its eDP
+	 * pins, so both syncs are taken as low active, as the vendor Linux
+	 * driver does there. The video port of the RK3568 drives the syncs
+	 * with the polarity of the timing, and the stream attributes say the
+	 * same: a set bit means a low active sync.
 	 */
+	pol = 0;
+	if (edp->data->force_low_active_syncs) {
+		pol |= RK3588_EDP_VSYNC_POLARITY_CFG | RK3588_EDP_HSYNC_POLARITY_CFG;
+	} else {
+		if (edp->timing.flags & DISPLAY_FLAGS_VSYNC_LOW)
+			pol |= RK3588_EDP_VSYNC_POLARITY_CFG;
+		if (edp->timing.flags & DISPLAY_FLAGS_HSYNC_LOW)
+			pol |= RK3588_EDP_HSYNC_POLARITY_CFG;
+	}
 	edp_update(edp, RK3588_EDP_VIDEO_CTL_10,
 		   RK3588_EDP_INTERACE_SCAN_CFG | RK3588_EDP_VSYNC_POLARITY_CFG |
-		   RK3588_EDP_HSYNC_POLARITY_CFG,
-		   RK3588_EDP_VSYNC_POLARITY_CFG | RK3588_EDP_HSYNC_POLARITY_CFG);
+		   RK3588_EDP_HSYNC_POLARITY_CFG, pol);
 
 	/* RGB with 8 bits per component, full range */
 	edp_write(edp, RK3588_EDP_VIDEO_CTL_2,
@@ -1265,7 +1349,9 @@ static int edp_video_enable(struct rk3588_edp_priv *edp)
 		mdelay(1);
 	}
 
-	dev_err(edp->dev, "the video stream does not become valid\n");
+	dev_err(edp->dev,
+		"the video stream does not become valid: SYS_CTL_3 %#x, VIDEO_CTL_10 %#x; the sync polarity of the video port has to be the one the controller is told\n",
+		edp_read(edp, RK3588_EDP_SYS_CTL_3), edp_read(edp, RK3588_EDP_VIDEO_CTL_10));
 
 	return -ETIMEDOUT;
 }
@@ -1323,7 +1409,8 @@ static int edp_edid_preferred_timing(const struct rk3588_edp_priv *edp,
  * @buf_size: size of the buffer, see edp_read_edid()
  *
  * Return: number of bytes read, -ENODEV if the controller is not up,
- * -ENOSPC if the buffer is too small, -ve on any other error
+ * -ENOSPC if the buffer is too small, -EBADMSG if the checksum of the EDID
+ * is wrong, -ve on any other error
  */
 static int rk3588_edp_read_edid(struct udevice *dev, u8 *buf, int buf_size)
 {
@@ -1341,7 +1428,8 @@ static int rk3588_edp_read_edid(struct udevice *dev, u8 *buf, int buf_size)
 
 	for (tries = 0; tries < EDID_READ_TRIES; tries++) {
 		ret = edp_read_edid(priv, buf, buf_size);
-		if (ret >= 0)
+		/* an EDID that arrives with a wrong checksum does not get better */
+		if (ret >= 0 || ret == -EBADMSG)
 			return ret;
 
 		mdelay(EDID_READ_DELAY_MS);
@@ -1350,40 +1438,127 @@ static int rk3588_edp_read_edid(struct udevice *dev, u8 *buf, int buf_size)
 	return ret;
 }
 
+/**
+ * edp_timing_flags_from_dt() - let the device tree correct the flags of the EDID
+ * @edp: the eDP controller
+ * @timing: display timing of the panel, from the EDID
+ *
+ * The parameters the panel node names take precedence over the EDID; the
+ * ones that matter in practice are the polarity flags. The EDID of an eDP
+ * panel gets the sync polarity wrong now and then, while the device tree of
+ * the board carries the one the panel is driven with. The geometry of the
+ * timing is left to the EDID, which describes the panel that is fitted.
+ */
+static void edp_timing_flags_from_dt(struct rk3588_edp_priv *edp,
+				     struct display_timing *timing)
+{
+	static const struct edp_timing_flag {
+		const char *name;
+		u32 mask;
+		u32 high;
+		u32 low;
+	} flags[] = {
+		{ "hsync-active", DISPLAY_FLAGS_HSYNC_LOW | DISPLAY_FLAGS_HSYNC_HIGH,
+		  DISPLAY_FLAGS_HSYNC_HIGH, DISPLAY_FLAGS_HSYNC_LOW },
+		{ "vsync-active", DISPLAY_FLAGS_VSYNC_LOW | DISPLAY_FLAGS_VSYNC_HIGH,
+		  DISPLAY_FLAGS_VSYNC_HIGH, DISPLAY_FLAGS_VSYNC_LOW },
+		{ "de-active", DISPLAY_FLAGS_DE_LOW | DISPLAY_FLAGS_DE_HIGH,
+		  DISPLAY_FLAGS_DE_HIGH, DISPLAY_FLAGS_DE_LOW },
+		{ "pixelclk-active",
+		  DISPLAY_FLAGS_PIXDATA_POSEDGE | DISPLAY_FLAGS_PIXDATA_NEGEDGE,
+		  DISPLAY_FLAGS_PIXDATA_POSEDGE, DISPLAY_FLAGS_PIXDATA_NEGEDGE },
+	};
+	char desc[80];
+	ofnode timings, node;
+	unsigned int i, len = 0;
+	int val;
+
+	if (!edp->panel)
+		return;
+	timings = ofnode_find_subnode(dev_ofnode(edp->panel), "display-timings");
+	if (!ofnode_valid(timings))
+		return;
+	node = ofnode_parse_phandle(timings, "native-mode", 0);
+	if (!ofnode_valid(node))
+		ofnode_for_each_subnode(node, timings)
+			break;
+	if (!ofnode_valid(node))
+		return;
+
+	desc[0] = '\0';
+	for (i = 0; i < ARRAY_SIZE(flags); i++) {
+		val = ofnode_read_u32_default(node, flags[i].name, -1);
+		if (val < 0)
+			continue;
+
+		timing->flags &= ~flags[i].mask;
+		timing->flags |= val ? flags[i].high : flags[i].low;
+		len += snprintf(desc + len, sizeof(desc) - len, "%s%s %d",
+				len ? ", " : "", flags[i].name, val);
+	}
+	if (ofnode_read_bool(node, "interlaced")) {
+		timing->flags |= DISPLAY_FLAGS_INTERLACED;
+		len += snprintf(desc + len, sizeof(desc) - len, "%sinterlaced",
+				len ? ", " : "");
+	}
+	if (len)
+		printf("Display: eDP panel: %s from the device tree\n", desc);
+}
+
+/**
+ * rk3588_edp_read_timing() - find the timing of the panel
+ * @dev: the eDP controller
+ * @timing: display timing of the panel
+ *
+ * The EDID of the panel describes it best; it is read over the AUX channel,
+ * and the flags the panel node names correct it. A panel without a usable
+ * EDID takes the timing of its device tree node as it is.
+ *
+ * Return: 0 if OK, -ve on error
+ */
 static int rk3588_edp_read_timing(struct udevice *dev, struct display_timing *timing)
 {
 	struct rk3588_edp_priv *priv = dev_get_priv(dev);
-	ofnode timings;
 	int bpc;
 	int ret;
 
-	if (priv->panel) {
-		/* A timing in the device tree wins: it also serves panels without EDID. */
-		timings = ofnode_find_subnode(dev_ofnode(priv->panel), "display-timings");
-
-		if (ofnode_valid(timings) &&
-		    !panel_get_display_timing(priv->panel, timing))
-			goto found;
-	}
-
 	ret = rk3588_edp_read_edid(dev, priv->edid, sizeof(priv->edid));
-	if (ret < 0)
-		return ret;
+	if (ret >= 0) {
+		ret = edid_get_timing(priv->edid, ret, timing, &bpc);
+		if (ret)
+			ret = edp_edid_preferred_timing(priv, timing);
+		if (!ret) {
+			edp_timing_flags_from_dt(priv, timing);
+			goto found;
+		}
 
-	ret = edid_get_timing(priv->edid, ret, timing, &bpc);
-	if (ret)
-		ret = edp_edid_preferred_timing(priv, timing);
-	if (ret) {
 		dev_err(dev, "no usable timing in the EDID of the panel (err=%d)\n",
 			ret);
-		return ret;
 	}
+
+	if (priv->panel) {
+		ofnode timings = ofnode_find_subnode(dev_ofnode(priv->panel),
+						     "display-timings");
+
+		if (ofnode_valid(timings)) {
+			ret = panel_get_display_timing(priv->panel, timing);
+			if (!ret)
+				goto found;
+
+			dev_err(dev, "cannot decode the timing of the panel %s (err=%d)\n",
+				priv->panel->name, ret);
+		}
+	}
+
+	return ret;
 
 found:
 	priv->timing = *timing;
-	printf("Display: eDP panel %ux%u with a %u kHz pixel clock\n",
+	printf("Display: eDP panel %ux%u with a %u kHz pixel clock, hsync %s, vsync %s\n",
 	       timing->hactive.typ, timing->vactive.typ,
-	       timing->pixelclock.typ / 1000);
+	       timing->pixelclock.typ / 1000,
+	       timing->flags & DISPLAY_FLAGS_HSYNC_HIGH ? "high active" : "low active",
+	       timing->flags & DISPLAY_FLAGS_VSYNC_HIGH ? "high active" : "low active");
 
 	return 0;
 }
@@ -1486,21 +1661,27 @@ static int rk3588_edp_probe(struct udevice *dev)
 	int ret;
 
 	priv->dev = dev;
+	priv->data = (const struct rk3588_edp_data *)dev_get_driver_data(dev);
 	priv->regs = dev_read_addr_ptr(dev);
 	if (!priv->regs)
 		return -EINVAL;
 
 	priv->grf = syscon_regmap_lookup_by_phandle(dev, "rockchip,grf");
-	if (IS_ERR(priv->grf))
-		return PTR_ERR(priv->grf);
+	if (priv->data->vo1_grf) {
+		if (IS_ERR(priv->grf))
+			return PTR_ERR(priv->grf);
 
-	/* the eDP0 interface is enabled in VO1_GRF_VO1_CON0, eDP1 in VO1_GRF_VO1_CON1 */
-	priv->grf_offset = dev_read_addr(dev) == 0xfdec0000 ? 0 : 0x4;
+		/* the eDP0 interface is enabled in VO1_GRF_VO1_CON0, eDP1 in VO1_GRF_VO1_CON1 */
+		priv->grf_offset = dev_read_addr(dev) == 0xfdec0000 ? 0 : 0x4;
 
-	/* the interface of the controller is enabled before the PHY and the core */
-	regmap_write(priv->grf, priv->grf_offset,
-		     RK3588_VO1_GRF_EDP_MODE_MASK << 16 |
-		     RK3588_VO1_GRF_EDP_MODE_MASK);
+		/* the interface of the controller is enabled before the PHY and the core */
+		regmap_write(priv->grf, priv->grf_offset,
+			     RK3588_VO1_GRF_EDP_MODE_MASK << 16 |
+			     RK3588_VO1_GRF_EDP_MODE_MASK);
+	} else {
+		/* the RK3568 needs no GRF for the interface */
+		priv->grf = NULL;
+	}
 
 	priv->force_hpd = dev_read_bool(dev, "force-hpd");
 
@@ -1569,6 +1750,14 @@ static int rk3588_edp_probe(struct udevice *dev)
 			return ret;
 		}
 	}
+
+	/*
+	 * The clocks the SoC adds (the 200 MHz clock and the bus clock on the
+	 * RK3568) get their gates opened the same way; a clock the clock driver
+	 * does not know is left as it is.
+	 */
+	for (i = 2; !clk_get_by_index(dev, i, &clk); i++)
+		clk_enable(&clk);
 
 	ret = generic_phy_get_by_name(dev, "dp", &priv->phy);
 	if (ret) {
@@ -1641,24 +1830,71 @@ static void rk3588_edp_dump_grf(struct udevice *dev, const char *name)
 }
 
 /*
- * The controller with its analog block, and the combo PHY: the common block
- * with its PLLs, the lane top, lane 0 of the transmitter and the sideband
- * block with the AUX channel.  A controller that is up also shows the EDID of
- * its panel.
- *
- * The registers come from the device tree and read at any time; the private
- * data only exists while the controller is up, a probe that failed has
- * released it.
+ * The combo PHY of the RK3588: the common block with its PLLs, the lane top,
+ * lane 0 of the transmitter and the sideband block with the AUX channel.
  *
  * The PHY answers an access to an address between or beyond the register
  * blocks with an abort that resets the board: keep to the registers of the
  * chapter 27 of the TRM.
  */
+static void rk3588_edp_dump_hdptx(struct udevice *phydev)
+{
+	void __iomem *regs = dev_read_addr_ptr(phydev);
+
+	if (!regs)
+		return;
+
+	rk3588_edp_dump_grf(phydev, "PHY");
+	printf("  PHY common block, lane top:\n");
+	rk3588_edp_dump_regs(regs, 0x020, 0x020);
+	rk3588_edp_dump_regs(regs, 0x0f0, 0x0f4);
+	rk3588_edp_dump_regs(regs, 0x138, 0x138);
+	rk3588_edp_dump_regs(regs, 0x144, 0x17c);
+	rk3588_edp_dump_regs(regs, 0x1d0, 0x1dc);
+	rk3588_edp_dump_regs(regs, 0x204, 0x21c);
+	rk3588_edp_dump_regs(regs, 0x254, 0x25c);
+	rk3588_edp_dump_regs(regs, 0x264, 0x26c);
+	rk3588_edp_dump_regs(regs, 0x800, 0x800);
+	rk3588_edp_dump_regs(regs, 0x818, 0x81c);
+	/* LANE_REG(0300) to (0320) of lane 0, and the lane mode of lanes 1 to 3 */
+	printf("  PHY lane 0, lane mode of lanes 1 to 3:\n");
+	rk3588_edp_dump_regs(regs, 0xc00, 0xc80);
+	rk3588_edp_dump_regs(regs, 0x1078, 0x1078);
+	rk3588_edp_dump_regs(regs, 0x1478, 0x1478);
+	rk3588_edp_dump_regs(regs, 0x1878, 0x1878);
+	/* SB_REG(0100) to (0120) */
+	printf("  PHY sideband block (AUX):\n");
+	rk3588_edp_dump_regs(regs, 0x400, 0x480);
+}
+
+/*
+ * The NanoEng eDP PHY of the RK3568 has no register block of its own: its
+ * registers are CON0 to CON11 of the EDP PHY GRF it sits in, followed by
+ * STATUS0 and STATUS1.
+ */
+static void rk3568_edp_dump_naneng(struct udevice *phydev)
+{
+	void __iomem *regs = dev_read_addr_ptr(dev_get_parent(phydev));
+
+	if (!regs)
+		return;
+
+	printf("  PHY (EDP PHY GRF CON0 to CON11, STATUS0 and STATUS1):\n");
+	rk3588_edp_dump_regs(regs, 0x000, 0x034);
+}
+
+/*
+ * The controller with its analog block and its PHY.  A controller that is up
+ * also shows the EDID of its panel.
+ *
+ * The registers come from the device tree and read at any time; the private
+ * data only exists while the controller is up, a probe that failed has
+ * released it.
+ */
 void rk3588_edp_dump(struct udevice *dev)
 {
 	struct rk3588_edp_priv *priv = device_active(dev) ? dev_get_priv(dev) : NULL;
 	void __iomem *regs = dev_read_addr_ptr(dev);
-	void __iomem *phy;
 	u32 value;
 	int size;
 
@@ -1677,7 +1913,8 @@ void rk3588_edp_dump(struct udevice *dev)
 	value = readl(regs + RK3588_EDP_SYS_CTL_3);
 	printf("   HPD status %u, stream valid %u\n", !!(value & RK3588_EDP_HPD_STATUS),
 	       !!(value & RK3588_EDP_STRM_VALID));
-	rk3588_edp_dump_grf(dev, "VO1");
+	if (priv && priv->grf)
+		rk3588_edp_dump_grf(dev, "VO1");
 
 	printf("  controller:\n");
 	rk3588_edp_dump_regs(regs, 0x014, 0x024);
@@ -1701,31 +1938,7 @@ void rk3588_edp_dump(struct udevice *dev)
 	if (!priv || !priv->phy.dev)
 		return;
 
-	phy = dev_read_addr_ptr(priv->phy.dev);
-	if (!phy)
-		return;
-
-	rk3588_edp_dump_grf(priv->phy.dev, "PHY");
-	printf("  PHY common block, lane top:\n");
-	rk3588_edp_dump_regs(phy, 0x020, 0x020);
-	rk3588_edp_dump_regs(phy, 0x0f0, 0x0f4);
-	rk3588_edp_dump_regs(phy, 0x138, 0x138);
-	rk3588_edp_dump_regs(phy, 0x144, 0x17c);
-	rk3588_edp_dump_regs(phy, 0x1d0, 0x1dc);
-	rk3588_edp_dump_regs(phy, 0x204, 0x21c);
-	rk3588_edp_dump_regs(phy, 0x254, 0x25c);
-	rk3588_edp_dump_regs(phy, 0x264, 0x26c);
-	rk3588_edp_dump_regs(phy, 0x800, 0x800);
-	rk3588_edp_dump_regs(phy, 0x818, 0x81c);
-	/* LANE_REG(0300) to (0320) of lane 0, and the lane mode of lanes 1 to 3 */
-	printf("  PHY lane 0, lane mode of lanes 1 to 3:\n");
-	rk3588_edp_dump_regs(phy, 0xc00, 0xc80);
-	rk3588_edp_dump_regs(phy, 0x1078, 0x1078);
-	rk3588_edp_dump_regs(phy, 0x1478, 0x1478);
-	rk3588_edp_dump_regs(phy, 0x1878, 0x1878);
-	/* SB_REG(0100) to (0120) */
-	printf("  PHY sideband block (AUX):\n");
-	rk3588_edp_dump_regs(phy, 0x400, 0x480);
+	priv->data->dump_phy(priv->phy.dev);
 
 	/* the EDID of the panel is the proof that the AUX channel carries data */
 	size = rk3588_edp_read_edid(dev, priv->edid, sizeof(priv->edid));
@@ -1738,8 +1951,27 @@ void rk3588_edp_dump(struct udevice *dev)
 }
 #endif /* CONFIG_CMD_VOP */
 
+static const struct rk3588_edp_data rk3588_edp_data = {
+	.max_link_rate = DP_LINK_BW_5_4,
+	.force_low_active_syncs = true,
+	.vo1_grf = true,
+	.phy_status = 0x80,
+#if IS_ENABLED(CONFIG_CMD_VOP)
+	.dump_phy = rk3588_edp_dump_hdptx,
+#endif
+};
+
+static const struct rk3588_edp_data rk3568_edp_data = {
+	.max_link_rate = DP_LINK_BW_2_7,
+	.phy_status = 0x30,
+#if IS_ENABLED(CONFIG_CMD_VOP)
+	.dump_phy = rk3568_edp_dump_naneng,
+#endif
+};
+
 static const struct udevice_id rk3588_edp_ids[] = {
-	{ .compatible = "rockchip,rk3588-edp" },
+	{ .compatible = "rockchip,rk3588-edp", .data = (ulong)&rk3588_edp_data },
+	{ .compatible = "rockchip,rk3568-edp", .data = (ulong)&rk3568_edp_data },
 	{ }
 };
 
