@@ -30,6 +30,7 @@
 #define BCB_PART_NAME "misc"
 #define BOOT_PART_NAME "boot"
 #define VENDOR_BOOT_PART_NAME "vendor_boot"
+#define RECOVERY_PART_NAME "recovery"
 #define SLOT_LEN 2
 
 /**
@@ -48,6 +49,7 @@ struct android_priv {
 	u32 header_version;
 	u32 boot_img_size;
 	u32 vendor_boot_img_size;
+	bool use_recovery_part;
 };
 
 static int android_check(struct udevice *dev, struct bootflow_iter *iter)
@@ -66,7 +68,8 @@ static int android_check(struct udevice *dev, struct bootflow_iter *iter)
 	return 0;
 }
 
-static int scan_boot_part(struct udevice *blk, struct android_priv *priv)
+static int scan_bootimg_part(struct udevice *blk, const char *part_base,
+			     struct android_priv *priv)
 {
 	struct blk_desc *desc = dev_get_uclass_plat(blk);
 	struct disk_partition partition;
@@ -76,9 +79,9 @@ static int scan_boot_part(struct udevice *blk, struct android_priv *priv)
 	int ret;
 
 	if (priv->slot)
-		sprintf(partname, BOOT_PART_NAME "_%s", priv->slot);
+		sprintf(partname, "%s_%s", part_base, priv->slot);
 	else
-		sprintf(partname, BOOT_PART_NAME);
+		sprintf(partname, "%s", part_base);
 
 	ret = part_get_info_by_name(desc, partname, &partition);
 	if (ret < 0)
@@ -285,7 +288,22 @@ static int android_read_bootflow(struct udevice *dev, struct bootflow *bflow)
 		goto free_priv;
 	}
 
-	ret = scan_boot_part(bflow->blk, priv);
+	/*
+	 * Legacy devices keep the recovery OS in a dedicated "recovery"
+	 * partition. When a recovery boot was requested, try that
+	 * partition first and fall back to recovery-as-boot (image read
+	 * from the boot partition) when it is absent or does not hold a
+	 * valid Android boot image.
+	 */
+	if (priv->boot_mode == ANDROID_BOOT_MODE_RECOVERY) {
+		ret = scan_bootimg_part(bflow->blk, RECOVERY_PART_NAME, priv);
+		if (!ret) {
+			priv->use_recovery_part = true;
+			goto scan_done;
+		}
+	}
+
+	ret = scan_bootimg_part(bflow->blk, BOOT_PART_NAME, priv);
 	if (ret < 0) {
 		log_debug("scan boot failed: err=%d\n", ret);
 		goto free_priv;
@@ -298,6 +316,8 @@ static int android_read_bootflow(struct udevice *dev, struct bootflow *bflow)
 			goto free_priv;
 		}
 	}
+
+scan_done:
 
 	/*
 	 * Ignoring return code for the following configurations:
@@ -603,9 +623,35 @@ static int boot_android_normal(struct bootflow *bflow)
 
 static int boot_android_recovery(struct bootflow *bflow)
 {
+	struct blk_desc *desc = dev_get_uclass_plat(bflow->blk);
+	struct android_priv *priv = bflow->bootmeth_priv;
+	ulong loadaddr;
 	int ret;
 
-	ret = boot_android_normal(bflow);
+	/*
+	 * Without a dedicated "recovery" partition we use recovery-as-boot:
+	 * the recovery ramdisk is read from the boot (or vendor_boot)
+	 * partition, exactly like a normal boot. AVB is not run for the
+	 * legacy recovery partition, as it holds a standalone image not
+	 * covered by vbmeta.
+	 */
+	if (!priv->use_recovery_part)
+		return boot_android_normal(bflow);
+
+	loadaddr = env_get_hex("loadaddr", 0);
+
+	ret = read_slotted_partition(desc, RECOVERY_PART_NAME, priv->slot,
+				     priv->boot_img_size, loadaddr);
+	if (ret < 0)
+		return log_msg_ret("read recovery", ret);
+
+	set_abootimg_addr(loadaddr);
+
+	ret = append_bootargs_to_cmdline(bflow);
+	if (ret < 0)
+		return log_msg_ret("bootargs append", ret);
+
+	ret = bootm_boot_start(loadaddr, bflow->cmdline);
 
 	return log_msg_ret("boot", ret);
 }
