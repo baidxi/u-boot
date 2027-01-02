@@ -4,6 +4,8 @@
  */
 
 #include <adc.h>
+#include <blk.h>
+#include <bcb.h>
 #include <command.h>
 #include <dm/ofnode.h>
 #include <env.h>
@@ -24,6 +26,99 @@ int setup_boot_mode(void)
 }
 
 #else
+
+/*
+ * Asking the next boot for the loader (rockusb) mode.
+ *
+ * The Rockchip way is the boot mode register: an OS register of the PMU0 GRF
+ * (CONFIG_ROCKCHIP_BOOT_MODE_REG), written by the SDK's sysreset syscon
+ * reboot driver on its "reboot loader".  On the RK3588 that register does not
+ * make it to the next boot: the boot chain running before U-Boot (rkbin ddr
+ * init and the SDK SPL of loader.bin) writes the four OS registers of the
+ * PMU0 GRF, so what U-Boot reads back in setup_boot_mode() is not what was
+ * written (RK3568 and friends do keep it).
+ *
+ * Android uses the BCB in the misc partition for the same purpose: the one
+ * shot command "bootonce-bootloader", which the SDK U-Boot consumes in
+ * android_bootloader.c and the mainline tree in cmd/rockusb.c.  It is written
+ * next to the boot mode register, so both boot chains are served.
+ */
+#define LOADER_BCB_CMD		"bootonce-bootloader"
+
+/*
+ * Read/overwrite the BCB command of the misc partition.
+ *
+ * @command: value to write, or NULL to only read @current; an empty string
+ *	     clears the field
+ * @current: optional buffer receiving the command found in the BCB
+ *
+ * Return: 0 on success, -ve when no misc partition could be read.
+ */
+static int rockchip_bcb_command(const char *command, char *current, size_t size)
+{
+	struct disk_partition part;
+	struct blk_desc *desc;
+	struct udevice *dev;
+	char cmd[32];
+	int ret;
+
+	if (!IS_ENABLED(CONFIG_CMD_BCB))
+		return -ENOSYS;
+
+	for (blk_first_device(UCLASS_MMC, &dev); dev;
+	     blk_next_device(&dev)) {
+		desc = dev_get_uclass_plat(dev);
+		if (!desc)
+			continue;
+		if (desc->part_type == PART_TYPE_UNKNOWN)
+			part_init(desc);
+		if (part_get_info_by_name(desc, "misc", &part) < 0)
+			continue;
+		if (bcb_load(desc, &part))
+			continue;
+
+		if (bcb_get(BCB_FIELD_COMMAND, cmd, sizeof(cmd)))
+			cmd[0] = '\0';
+		if (current)
+			snprintf(current, size, "%s", cmd);
+
+		ret = 0;
+		if (command && strcmp(cmd, command)) {
+			ret = bcb_set(BCB_FIELD_COMMAND, command);
+			if (!ret)
+				ret = bcb_store();
+		}
+		bcb_reset();
+
+		return ret;
+	}
+
+	return -ENODEV;
+}
+
+/* Ask the next boot to come up in the loader (rockusb) mode */
+void rockchip_reboot_to_loader(void)
+{
+	writel(BOOT_LOADER, CONFIG_ROCKCHIP_BOOT_MODE_REG);
+
+	if (rockchip_bcb_command(LOADER_BCB_CMD, NULL, 0))
+		printf("%s: no misc partition, loader mode may not stick\n",
+		       __func__);
+}
+
+/* Take the one shot loader mode request written to the BCB */
+static bool rockchip_take_loader_bcb(void)
+{
+	char cmd[32];
+
+	if (rockchip_bcb_command(NULL, cmd, sizeof(cmd)) ||
+	    strcmp(cmd, LOADER_BCB_CMD))
+		return false;
+
+	rockchip_bcb_command("", NULL, 0);
+
+	return true;
+}
 
 void set_back_to_bootrom_dnl_flag(void)
 {
@@ -130,6 +225,16 @@ int setup_boot_mode(void)
 
 	boot_mode = readl(reg);
 	debug("%s: boot mode 0x%08x\n", __func__, boot_mode);
+
+	/*
+	 * On the RK3588 the PMU0 GRF OS registers do not survive the boot
+	 * chain before U-Boot, so the BCB is what actually carries the
+	 * request there (see rockchip_reboot_to_loader()).
+	 */
+	if (boot_mode != BOOT_LOADER && rockchip_take_loader_bcb()) {
+		printf("%s: boot loader requested by BCB\n", __func__);
+		boot_mode = BOOT_LOADER;
+	}
 
 	/* Clear boot mode */
 	writel(BOOT_NORMAL, reg);

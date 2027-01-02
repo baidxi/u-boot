@@ -118,7 +118,9 @@ void reset_cpu(void)
 }
 
 #include <asm/io.h>
+#if IS_ENABLED(CONFIG_ARCH_ROCKCHIP)
 #include <asm/arch-rockchip/boot_mode.h>
+#endif
 
 #if IS_ENABLED(CONFIG_SYSRESET_CMD_RESET)
 int do_reset(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
@@ -128,11 +130,26 @@ int do_reset(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 	if (argc > 2)
 		return CMD_RET_USAGE;
 
-	if (argc == 2 && argv[1][0] == '-' && argv[1][1] == 'w') {
+	if (argc == 2 && !strcmp(argv[1], "-w")) {
 		reset_type = SYSRESET_WARM;
-	} else if (argc == 2 && strcmp(argv[1], "loader") == 0) {
+#if IS_ENABLED(CONFIG_ARCH_ROCKCHIP) && !IS_ENABLED(CONFIG_XPL_BUILD)
+	} else if (argc == 2 && !strcmp(argv[1], "loader")) {
+		/*
+		 * Ask the next boot for the Rockchip loader (rockusb) mode:
+		 * the boot mode register of the PMU0 GRF and, for the SoCs
+		 * whose boot chain does not keep that register (RK3588), the
+		 * one shot BCB command (see rockchip_reboot_to_loader()).
+		 *
+		 * The warm reset (CRU GLB_SRST_SND, 0xeca8) is the one that
+		 * does not reset the GRFs (RK3588 TRM 2.17.3).
+		 */
 		printf("reset to loader\n");
-		writel(BOOT_LOADER, CONFIG_ROCKCHIP_BOOT_MODE_REG);
+		rockchip_reboot_to_loader();
+		reset_type = SYSRESET_WARM;
+#else
+	} else if (argc == 2 && !strcmp(argv[1], "loader")) {
+		return CMD_RET_USAGE;
+#endif
 	}
 
 	printf("resetting ...\n");

@@ -20,6 +20,8 @@
 
 #ifndef __ASSEMBLY__
 int setup_boot_mode(void);
+/* ask the next boot to come up in the loader (rockusb) mode */
+void rockchip_reboot_to_loader(void);
 #endif
 
 #endif
